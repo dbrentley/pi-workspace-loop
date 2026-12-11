@@ -1,0 +1,32 @@
+# Pi Workspace Loop
+
+Give Pi a goal once. `/loop` runs one step at a time, asks for verification, and checkpoints progress between iterations. There is no default time or iteration cutoff. Normal provider costs apply; this is not a daemon.
+
+## Install
+
+With Git, Pi 1.9.x, and Node 22.13+:
+
+```sh
+pi install git:github.com/OWNER/pi-workspace-loop
+```
+
+Replace `OWNER` with this repository's GitHub owner. For a private repository, configure Git authentication first. If migrating from the manually installed extension, **pause the loop**, move the old `~/.pi/agent/extensions/pi-loop/` outside the extensions directory, then install and `/reload`. Do not load both copies. The package reuses existing workspace checkpoints.
+
+## Use in Pi
+
+```text
+/loop start Create a setup guide from the actual project files and verify the paths it references.
+/loop status
+/loop pause
+/loop resume
+/loop resume Use README.md as authoritative.
+/loop stop
+```
+
+Optional caps go before the goal: `/loop start --iterations=6 --minutes=8 GOAL`. Stop ends a run permanently. `/loop resume --until-done` explicitly removes limits on a paused run. Closing Pi stops execution; reopen the same workspace and resume explicitly. Inspect any partially completed action before retrying.
+
+Completion requires an agent report with a check matching successful inspection output. This checks for evidence, not the correctness of the agent's judgment. Four consecutive attempts without fresh checkable evidence pause the loop. Tool permissions still apply; consequential-operation checks are tripwires, not a sandbox. Keep credentials out of prompts and summaries. Checkpoints are stored outside the project at `~/.local/state/pi-loop/<workspace-hash>/checkpoint.sqlite`.
+
+## Tests
+
+Run `npm test` for the core tests. `python rpc-smoke.py success` exercises real Pi command dispatch and file tools against a deterministic localhost model; also available: `pause`, `stop`, `limit`, `stall`, `recover`. The fixture needs Pi on PATH; on Windows set `PI_TEST_CLI` to Pi's `dist/cli.js`. No paid provider required.
