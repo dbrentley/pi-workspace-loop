@@ -69,10 +69,20 @@ To supply authoritative inputs, use `/loop design --from=GAME_SPEC.md Adapt this
 
 Optional caps go before the goal: `/loop start --iterations=6 --minutes=8 GOAL`. Stop ends a run permanently. `/loop resume --until-done` explicitly removes limits on a paused run. Closing Pi stops execution; reopen the same workspace and resume explicitly. Inspect any partially completed action before retrying.
 
+Mid-run text sent with Pi's **steer** behavior is delivered to the current agent and saved as a clarification for later iterations. It does not pause the loop or grant extra tool permissions. Ordinary takeover and follow-up input still pause it. If you explicitly resume a paused run while the previous turn is draining, the command waits for idle and checks that it is still the same paused checkpoint.
+
 User clarifications persist across iterations. Pause and takeover request interruption and block subsequent tool calls from the draining run; they do not roll back actions already in flight. If a checkpoint fails to save, the loop stops scheduling; fix the storage problem and check `/loop status` in the same window before resuming. An inspection from before a potentially mutating tool call (or in the same mixed parallel batch) cannot verify the later state. Use a fresh read or a separate test command.
 
 Completion requires an agent report with a check matching successful inspection output. This checks for evidence, not the correctness of the agent's judgment. Four consecutive attempts without fresh checkable evidence pause the loop. Tool permissions still apply; consequential-operation checks are tripwires, not a sandbox. Keep credentials out of prompts and summaries. Checkpoints are stored outside the project at `~/.local/state/pi-loop/<workspace-hash>/checkpoint.sqlite`.
 
+### What does “reconcile” mean?
+
+It means **decide which copy on disk to keep after an uncertain action**. It does not mean reset the project, rerun the command, or approve a test. A malformed checkpoint also does not mean no work was done. If all observed mutation calls finished successfully and only the execution report failed, Pi can take a read-only report-repair turn. A crash, failed tool or mismatched file still needs recovery.
+
+1. Check the workspace printed by `/loop status`. Inspect the named file(s) and any available diff or backup without changing them. For an unknown shell target, review what the interrupted command actually did.
+2. If the current named file is the version to keep, `/loop resume --reconciled` acknowledges that file. Other pending targets still need inspection. An unknown shell action must be reviewed separately. If you are unsure which version is right, leave the loop paused; the checkpoint is not a backup.
+3. If you still see the old combined message (“does not match ... or has no verifiable ...”), check the controller version. Reload or restart Pi **in the same workspace**. Updating the extension does not certify earlier edits or resume the loop.
+
 ## Tests
 
-Run `npm test` for the core and controller regression tests. `python rpc-smoke.py success` exercises real Pi command dispatch and file tools against a deterministic localhost model; also available: `pause`, `stop`, `limit`, `stall`, `recover`, `drift`, `coverage`, `prerequisite`, `design`, `design-recover`, `idea`. Run `python evals/compare.py` in a full Git checkout for paired, scripted comparisons against 1.1.0 with independent artifact checks (requires baseline commit `18a942b`). These are controller tests, not estimates of real-model reliability. The fixture needs Pi on PATH; on Windows set `PI_TEST_CLI` to Pi's `dist/cli.js`. No paid provider required.
+Run `npm test` for the core and controller regression tests. `python rpc-smoke.py success` exercises real Pi command dispatch and file tools against a deterministic localhost model; also available: `pause`, `stop`, `limit`, `stall`, `recover`, `drift`, `coverage`, `prerequisite`, `design`, `design-recover`, `idea`, `steer`. Run `python evals/compare.py` in a full Git checkout for paired, scripted comparisons against 1.1.0 with independent artifact checks (requires baseline commit `18a942b`). These are controller tests, not estimates of real-model reliability. The fixture needs Pi on PATH; on Windows set `PI_TEST_CLI` to Pi's `dist/cli.js`. No paid provider required.

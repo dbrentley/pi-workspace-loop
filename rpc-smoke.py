@@ -1,7 +1,7 @@
 """Real Pi RPC lifecycle + tools, deterministic localhost model. No provider keys."""
 import http.server, json, os, pathlib, queue, subprocess, tempfile, threading, time, sys, signal
 CASE=sys.argv[1] if len(sys.argv)>1 else 'success'
-assert CASE in ('success','pause','stop','recover','drift','limit','stall','coverage','prerequisite','design','design-recover','idea')
+assert CASE in ('success','pause','stop','recover','drift','limit','stall','coverage','prerequisite','design','design-recover','idea','steer')
 recovered=False
 ROOT = pathlib.Path(__file__).resolve().parent
 STEPS = []
@@ -19,6 +19,10 @@ class Model(http.server.BaseHTTPRequestHandler):
    obj={'id':'chatcmpl-loop','model':'fixture','object':'chat.completion.chunk','created':1,'choices':[{'index':0,'delta':delta,'finish_reason':finish}]}; self.wfile.write(('data: '+json.dumps(obj)+'\n\n').encode())
   chunk({'role':'assistant'}); source='Run ./setup.sh from this directory.'
   prompt=str(next((m['content'] for m in reversed(msgs) if m['role']=='user'),'')); intake='READ-ONLY INTAKE' in prompt; audit='FINAL AUDIT in a separate iteration' in prompt; plan='PLAN ONLY.' in prompt
+  if CASE=='steer':
+   if intake and not after and not control_sent:
+    p.stdin.write(json.dumps({'type':'steer','message':'Keep all setup instructions offline.'})+'\n');p.stdin.flush();time.sleep(.3)
+   if prompt=='Keep all setup instructions offline.' or ('Keep all setup instructions offline.' in prompt and '[pi-loop ' not in prompt):intake=True
   task=dict(id='T1',outcome='Deliver requested artifact',requirement='Follow original request',acceptance='Check final artifact against its requirements',dependsOn=[])
   if intake or audit or plan:
    target='DESIGN.md' if plan else ('GUIDE' if CASE in ('coverage','prerequisite') else 'README.md'); excerpt='Run helper.mjs' if target=='GUIDE' else source
@@ -88,12 +92,14 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
    events.append(event);msg=event.get('message','');
    if CASE in ('recover','drift','design-recover') and recovered and not control_sent and isinstance(msg,str) and msg.startswith('paused:'):
     assert 'Interrupted' in msg;time.sleep(.5);assert STEPS.count('write')==(2 if CASE=='design-recover' else 1);control_sent=True;command('/loop resume')
+   if CASE=='steer' and event.get('command')=='steer' and event.get('success'):control_sent=True
    if CASE=='drift' and control_sent and isinstance(msg,str) and msg.startswith('paused:') and 'does not match the intended write' in msg:break
    if CASE in ('pause','stop') and event.get('type')=='agent_settled' and not control_sent:
     control_sent=True;command('/loop '+CASE)
    if CASE in ('pause','stop','limit','stall') and isinstance(msg,str) and msg.startswith(('paused:','stopped:')):break
    if isinstance(msg,str) and (msg.startswith('complete:') or (os.environ.get('PI_EVAL_COMPARE')=='1' and msg.startswith('paused:'))):break
   else:raise AssertionError('did not finish')
+  if CASE=='steer':assert control_sent and any('Keep all setup instructions offline.' in str(e.get('message','')) and str(e.get('message','')).startswith('complete:') for e in events)
   if CASE=='idea':
    assert any(str(e.get('message','')).startswith('complete:') for e in events) and (ws/'result.txt').exists() and (ws/'DESIGN.md').exists();print('Real Pi RPC: one vague start through design, planning, execution and final audit');sys.exit(0)
   if CASE.startswith('design'):
