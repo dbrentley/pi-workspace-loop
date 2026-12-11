@@ -4,13 +4,24 @@ Give Pi a goal once. `/loop` runs one step at a time, asks for verification, and
 
 ## Install
 
-With Git, Pi 1.9.x, and Node 22.13+:
+Requires Git, Pi 1.9.x, and Node 22.13+. This repository is private. On each new machine, if Git does not already have HTTPS access, install [GitHub CLI](https://cli.github.com/) and run:
 
 ```sh
-pi install git:github.com/OWNER/pi-workspace-loop
+gh auth login --hostname github.com --git-protocol https --web
+gh auth setup-git
 ```
 
-Replace `OWNER` with this repository's GitHub owner. For a private repository, configure Git authentication first. If migrating from the manually installed extension, **pause the loop**, move the old `~/.pi/agent/extensions/pi-loop/` outside the extensions directory, then install and `/reload`. Do not load both copies. The package reuses existing workspace checkpoints.
+Sign in with a GitHub account that has access to `dbrentley/pi-workspace-loop`. On a headless machine, open the device authorization page on another computer. If Git prompts for a GitHub password, cancel with Ctrl+C and complete the login above; do not enter your account password.
+
+Install from your shell:
+
+```sh
+pi install git:github.com/dbrentley/pi-workspace-loop
+```
+
+Then run `/reload` and `/loop status` inside Pi. `No workspace loop.` means the command loaded and no goal has been started in that workspace.
+
+**Existing manual install:** If migrating from the manually installed extension, **pause the loop**, move the old `~/.pi/agent/extensions/pi-loop/` outside the extensions directory, then install and `/reload`. Do not load both copies. The package reuses existing workspace checkpoints.
 
 ## Use in Pi
 
