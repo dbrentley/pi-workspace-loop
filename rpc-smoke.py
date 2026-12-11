@@ -1,7 +1,7 @@
 """Real Pi RPC lifecycle + tools, deterministic localhost model. No provider keys."""
 import http.server, json, os, pathlib, queue, subprocess, tempfile, threading, time, sys, signal
 CASE=sys.argv[1] if len(sys.argv)>1 else 'success'
-assert CASE in ('success','pause','stop','recover','drift','limit','stall','coverage','prerequisite','design','design-recover')
+assert CASE in ('success','pause','stop','recover','drift','limit','stall','coverage','prerequisite','design','design-recover','idea')
 recovered=False
 ROOT = pathlib.Path(__file__).resolve().parent
 STEPS = []
@@ -18,12 +18,29 @@ class Model(http.server.BaseHTTPRequestHandler):
   def chunk(delta,finish=None):
    obj={'id':'chatcmpl-loop','model':'fixture','object':'chat.completion.chunk','created':1,'choices':[{'index':0,'delta':delta,'finish_reason':finish}]}; self.wfile.write(('data: '+json.dumps(obj)+'\n\n').encode())
   chunk({'role':'assistant'}); source='Run ./setup.sh from this directory.'
-  if CASE.startswith('design'):
+  prompt=str(next((m['content'] for m in reversed(msgs) if m['role']=='user'),'')); intake='READ-ONLY INTAKE' in prompt; audit='FINAL AUDIT in a separate iteration' in prompt; plan='PLAN ONLY.' in prompt
+  task=dict(id='T1',outcome='Deliver requested artifact',requirement='Follow original request',acceptance='Check final artifact against its requirements',dependsOn=[])
+  if intake or audit or plan:
+   target='DESIGN.md' if plan else ('GUIDE' if CASE in ('coverage','prerequisite') else 'README.md'); excerpt='Run helper.mjs' if target=='GUIDE' else source
+   if not after:
+    chunk({'tool_calls':[{'index':0,'id':'fixture_read','type':'function','function':{'name':'read','arguments':json.dumps({'path':target})}}]});chunk({},'tool_calls')
+   else:
+    report=dict(route='design' if CASE=='idea' else 'specified',reason='Material behavior missing' if CASE=='idea' else 'Acceptance already specified',sources=[dict(id='S1',summary=source,match=source)],tasks=[task]) if intake else (dict(tasks=[task]) if plan else dict(state='done',action='Inspected final requirements',checks=[dict(tool='read',match=excerpt,note='Read authoritative requirements')]))
+    if CASE=='coverage' and audit and 'write' not in STEPS:report=dict(reopen=['T1'],reason='Required helper execution is unverified')
+    if CASE=='idea' and audit and 'DESIGN.md' in prompt and not any(m.get('tool_call_id')=='fixture_design' for m in msgs):
+     chunk({'tool_calls':[{'index':0,'id':'fixture_design','type':'function','function':{'name':'read','arguments':json.dumps({'path':'DESIGN.md'})}}]});chunk({},'tool_calls')
+    else:chunk({'content':json.dumps(report)});chunk({},'stop')
+  elif CASE.startswith('design') or (CASE=='idea' and 'DESIGN ONLY' in prompt):
    spec='# Signal Keep\n## Requirements\nWatch the bot offline.\n## Assumptions\nOne map.\n## Behavior\nThe bot chooses a tower.\n## Acceptance criteria\nInspect one wave.\n## Out of scope\nMultiplayer.\n'; revised=spec.replace('The bot chooses a tower.','Show the purchase reason.'); file='DESIGN-2.md'; read=('read',{'path':file}); src=('read',{'path':'README.md'});
    steps=[('write',{'path':'index.html','content':'NOT ALLOWED'}),src,('write',{'path':file,'content':spec}),read,'DRAFT: Specifying the offline match.\nQUOTE: Watch the bot offline.',src,read,'GAP: Spectators cannot tell why a purchase happened.\nQUOTE: The bot chooses a tower.',read,('write',{'path':file,'content':revised}),read,'REVISED: Added a visible reason.\nQUOTE: Show the purchase reason.',src,read,'READY: Behaviors are specified for the offline implementation.\nQUOTE: Show the purchase reason.'];step=steps[len(STEPS)]
+   if CASE=='idea' and isinstance(step,tuple) and step[1].get('path')==file:step=(step[0],{**step[1],'path':'DESIGN.md'})
    if isinstance(step,str):STEPS.append('report');chunk({'content':step});chunk({},'stop')
    else:
     name,args=step;STEPS.append(name);chunk({'tool_calls':[{'index':0,'id':'call'+str(len(STEPS)),'type':'function','function':{'name':name,'arguments':json.dumps(args)}}]});chunk({},'tool_calls')
+  elif CASE=='idea':
+   if not after:chunk({'tool_calls':[{'index':0,'id':'build','type':'function','function':{'name':'write','arguments':json.dumps({'path':'result.txt','content':'Watch the bot offline.'})}}]});chunk({},'tool_calls')
+   elif msgs[-1].get('tool_call_id')=='build':chunk({'tool_calls':[{'index':0,'id':'verify','type':'function','function':{'name':'read','arguments':json.dumps({'path':'result.txt'})}}]});chunk({},'tool_calls')
+   else:chunk({'content':json.dumps(dict(state='done',action='Delivered example',checks=[dict(tool='read',match='Watch the bot',note='Verified result')]))});chunk({},'stop')
   elif CASE in ('coverage','prerequisite'):
    def terminal(state,action,checks,next='none'):
     return dict(state=state,scope='workspace',criteria='meet the user goal',plan='inspect and verify',action=action,next=next,checks=checks)
@@ -56,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
  def command(msg):p.stdin.write(json.dumps({'type':'prompt','message':msg})+'\n');p.stdin.flush()
  watch(p);events=[];control_sent=False
  try:
-  goal={'coverage':'Verify GUIDE and that helper.mjs succeeds','prerequisite':'Read GUIDE'}.get(CASE,'Create SETUP.md from README.md and verify every local path it references.')
+  goal={'idea':'Make something worth watching from README.md','coverage':'Verify GUIDE and that helper.mjs succeeds','prerequisite':'Read GUIDE'}.get(CASE,'Create SETUP.md from README.md and verify every local path it references.')
   command('/loop design --from=README.md Make a game worth watching' if CASE.startswith('design') else '/loop start '+('--iterations=1 ' if CASE=='limit' else '')+goal);end=time.monotonic()+40
   while time.monotonic()<end:
    try: event=json.loads(q.get(timeout=1))
@@ -77,6 +94,8 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
    if CASE in ('pause','stop','limit','stall') and isinstance(msg,str) and msg.startswith(('paused:','stopped:')):break
    if isinstance(msg,str) and (msg.startswith('complete:') or (os.environ.get('PI_EVAL_COMPARE')=='1' and msg.startswith('paused:'))):break
   else:raise AssertionError('did not finish')
+  if CASE=='idea':
+   assert any(str(e.get('message','')).startswith('complete:') for e in events) and (ws/'result.txt').exists() and (ws/'DESIGN.md').exists();print('Real Pi RPC: one vague start through design, planning, execution and final audit');sys.exit(0)
   if CASE.startswith('design'):
    if CASE=='design-recover':assert recovered and control_sent
    assert any(str(e.get('message','')).startswith('complete:') for e in events);assert STEPS.count('report')==4;assert (ws/'DESIGN.md').read_text()=='Original user spec' and (ws/'README.md').read_text()=='Must be playable offline.';assert 'Show the purchase reason.' in (ws/'DESIGN-2.md').read_text();assert sorted(p.name for p in ws.iterdir())==['DESIGN-2.md','DESIGN.md','README.md','setup.sh'];print('Real Pi RPC:',CASE,'draft, review, revision and final review; protected existing files, no implementation');sys.exit(0)
@@ -92,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
   if CASE=='drift':
    assert STEPS.count('write')==1 and (ws/'SETUP.md').read_text()=='User changed this file after the crash.';assert any('does not match the intended write' in str(e.get('message','')) for e in events);print('Real Pi RPC: drift paused without overwriting user changes');sys.exit(0)
   if CASE in ('pause','stop','limit','stall'):
-   time.sleep(.8);assert STEPS==['read','report']*(5 if CASE=='stall' else 1),STEPS;assert not (ws/'SETUP.md').exists();print('Real RPC:',CASE,'prevented further continuation');sys.exit(0)
+   time.sleep(.8);assert STEPS==(['read','report']*5 if CASE=='stall' else []),STEPS;assert not (ws/'SETUP.md').exists();print('Real RPC:',CASE,'prevented further continuation');sys.exit(0)
   assert any(str(e.get('message','')).startswith('complete:') for e in events);assert (ws/'SETUP.md').read_text()==(ws/'README.md').read_text();assert (ws/'setup.sh').is_file();assert STEPS==['read','report','write','read','report','read','report'],STEPS
   print('Real Pi RPC:',CASE, 'write count',STEPS.count('write'),'; verified artifact:',(ws/'SETUP.md').read_text().strip())
  except Exception:

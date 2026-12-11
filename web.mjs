@@ -1,6 +1,6 @@
 // Lightweight adapter for source-grounded research with Pi's Chrome tools.
 export const browser='mcp__chrome_devtools__';
-export const webMode=s=>!s.design&&(s.webOnly===true||(/\b(?:internet|web|online)\b/i.test(s.goal)&&/\b(?:do not|don't|never) search locally\b/i.test(s.goal)));
+export const webMode=s=>!s.design&&(s.webOnly===true||/\b(?:internet|web|online)[ -](?:sources? |research )?only\b|\bonly (?:use )?(?:internet|web|online) sources\b/i.test(s.goal)||(/\b(?:internet|web|online)\b/i.test(s.goal)&&/\b(?:do not|don't|never) search locally\b/i.test(s.goal)));
 export function webAllowed(e,pages){
  if(e.toolName==='tool_search')return true;
  if(e.toolName===browser+'new_page'){try{const u=new URL(e.input.url);return u.protocol==='https:'&&!u.username&&!u.password&&!e.input.background}catch{return false}}

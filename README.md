@@ -29,6 +29,23 @@ For internet-only research with the Chrome DevTools MCP tools configured, use `/
 
 `/loop status` prints the loaded controller version. After updating, check that version before resuming; if `/reload` still shows the old version, exit Pi and reopen the session in the same workspace. Successful inspecting tools now print receipt IDs. During a final audit, finish shell work first, then inspect the artifacts and cite current receipts; failed commands cannot verify a result.
 
+### One command, from idea or requirements to delivery (1.4)
+
+```text
+/loop start Implement the acceptance criteria in docs/score-reset.md
+/loop start Implement https://github.com/OWNER/REPO/issues/42
+/loop start Make a tower defense game that's fun to watch when the bot plays.
+```
+
+`start` first **inspects, without implementing**. It recognizes HTTPS links, Markdown links, `@path` inputs and common phrases like `from RULES.md`. Use `@"brief with spaces.md"` if a file reference is ambiguous. For linked pages it needs an available browser, or for GitHub issue/PR bodies, an authorized `gh` installation. A linked source needs a successful inspection and a grounded requirements summary; pasting a URL is not proof it was read. Linked assets, attachments and comments are not recursively imported.
+
+- **Well-defined request:** follow the supplied behavior. Skip design and make a task board; a small fix can be one task planned during intake.
+- **Vague product idea:** draft a non-overwriting `DESIGN.md`, review it in a separate read-only iteration, resolve gaps, then plan from the reviewed spec. Research goals do not need product specs.
+- **Execute:** `/loop status` shows the routing reason, tasks, requirements, acceptance conditions, dependencies and blockers. Only a ready task can start. The board lives in the checkpoint, not in your repository. Tasks can add prerequisites; invalid or cyclic dependency graphs are rejected. A blocked task does not stop independent work.
+- **Audit:** after all tasks have inspection evidence, a separate iteration checks the original request and rereads the linked inputs and generated spec. If it finds a regression it can reopen a task and its dependents, or add missing work. Existing checkpointed runs keep their old workflow; the new default applies to new starts.
+
+Routing, requirement interpretation and the quality of an acceptance check are agent judgments. The controller verifies the phase order, dependency graph and receipts; it does not prove that a product is enjoyable or that a ticket was interpreted perfectly. Review matters especially for vague ideas. `/loop pause` and `/loop resume <clarification>` still work.
+
 ### Design an idea without building it
 
 ```text
@@ -58,4 +75,4 @@ Completion requires an agent report with a check matching successful inspection 
 
 ## Tests
 
-Run `npm test` for the core and controller regression tests. `python rpc-smoke.py success` exercises real Pi command dispatch and file tools against a deterministic localhost model; also available: `pause`, `stop`, `limit`, `stall`, `recover`, `drift`, `coverage`, `prerequisite`, `design`, `design-recover`. Run `python evals/compare.py` in a full Git checkout for paired, scripted comparisons against 1.1.0 with independent artifact checks (requires baseline commit `18a942b`). These are controller tests, not estimates of real-model reliability. The fixture needs Pi on PATH; on Windows set `PI_TEST_CLI` to Pi's `dist/cli.js`. No paid provider required.
+Run `npm test` for the core and controller regression tests. `python rpc-smoke.py success` exercises real Pi command dispatch and file tools against a deterministic localhost model; also available: `pause`, `stop`, `limit`, `stall`, `recover`, `drift`, `coverage`, `prerequisite`, `design`, `design-recover`, `idea`. Run `python evals/compare.py` in a full Git checkout for paired, scripted comparisons against 1.1.0 with independent artifact checks (requires baseline commit `18a942b`). These are controller tests, not estimates of real-model reliability. The fixture needs Pi on PATH; on Windows set `PI_TEST_CLI` to Pi's `dist/cli.js`. No paid provider required.
