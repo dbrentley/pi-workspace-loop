@@ -1,10 +1,10 @@
 {
   "name": "pi-workspace-loop",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "A checkpointed, goal-oriented /loop command for Pi",
   "keywords": ["pi-package"],
   "engines": { "node": ">=22.13.0" },
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*" },
-  "scripts": { "test": "node --test core.test.mjs controller.test.mjs web.test.mjs verification.test.mjs design.test.mjs workflow.test.mjs" },
+  "scripts": { "test": "node --test core.test.mjs controller.test.mjs web.test.mjs verification.test.mjs design.test.mjs workflow.test.mjs heal.test.mjs" },
   "pi": { "extensions": ["./index.ts"] }
 }
