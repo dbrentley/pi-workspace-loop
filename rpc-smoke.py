@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
    else:assert STEPS==['report','read','report'] and (ws/'GUIDE').read_text()=='Run helper.mjs'
    print('Real Pi RPC:',CASE,'completed after correcting the premature report');sys.exit(0)
   if CASE=='drift':
-   assert STEPS.count('write')==1 and (ws/'SETUP.md').read_text()=='User changed this file after the crash.';assert any('does not match the intended write' in str(e.get('message','')) for e in events);print('Real Pi RPC: drift paused without overwriting user changes');sys.exit(0)
+   assert STEPS.count('write')==1 and (ws/'SETUP.md').read_text()=='User changed this file after the crash.';assert any(str(e.get('message','')).startswith('complete:') for e in events);print('Real Pi RPC: plain resume kept intervening edits without replay or a second resume');sys.exit(0)
   if CASE in ('pause','stop','limit','stall'):
    time.sleep(.8);assert STEPS==(['read','report']*5 if CASE=='stall' else []),STEPS;assert not (ws/'SETUP.md').exists();print('Real RPC:',CASE,'prevented further continuation');sys.exit(0)
   assert any(str(e.get('message','')).startswith('complete:') for e in events);assert (ws/'SETUP.md').read_text()==(ws/'README.md').read_text();assert (ws/'setup.sh').is_file();assert STEPS==['read','report','write','read','report','read','report'],STEPS

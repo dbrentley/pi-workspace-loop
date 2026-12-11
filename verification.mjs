@@ -58,9 +58,16 @@ const signature=(name,input)=>createHash('sha256').update(JSON.stringify([name,i
 export function duplicate(s,name,input,cwd){if(!['write','edit'].includes(name))return false;const p=localPath(input?.path,cwd);return !!p&&s.reconciled?.['path:'+p]===signature(name,input)}
 export function remember(s,j,key){if(j.signatures?.['path:'+key]){s.reconciled??={};s.reconciled['path:'+key]=j.signatures['path:'+key]}}
 export function journal(s,name,input,cwd,previous=[]){const j=s.pendingEffects??={paths:[],opaque:false};const p=['write','edit'].includes(name)?localPath(input?.path,cwd):null;if(p){if(!j.paths.includes(p))j.paths.push(p);j.expected??={};const key='path:'+p;j.signatures??={};j.signatures[key]=signature(name,input);const before=previous.findLast(r=>r.subject===p&&r.fullRead)?.body;const expected=name==='write'?input.content:editedImage(before,input.edits);if(typeof expected==='string')j.expected[key]=fingerprint(expected);else delete j.expected[key]}else j.opaque=true;invalidate(s,p)}
-export function reconcileRead(s,e,cwd){const j=s.pendingEffects;if(!j||e.toolName!=='read'||(e.input?.offset??1)!==1||e.input?.limit!=null)return false;
+export function reconcileRead(s,e,cwd,{keepCurrent=false}={}){const j=s.pendingEffects;if(!j||e.toolName!=='read'||(e.input?.offset??1)!==1||e.input?.limit!=null)return false;
  const key=localPath(e.input?.path,cwd);if(!key||!j.paths.includes(key))return false;
- if(e.isError&&!missingRead(e))return false;if(e.details?.truncation?.truncated){j.review=key;j.reviewCause='truncated';return true}delete j.reviewCause;const expected=j.expected?.['path:'+key];if(!expected){j.review=key;return true}if(expected){const body=e.content?.filter(x=>x.type==='text').map(x=>x.text).join('\n')??'';if(e.isError||fingerprint(body)!==expected){j.review=key;return true}}
+ if(e.isError&&!missingRead(e))return false;
+ // Keep is a no-op on disk, never a claim that the interrupted edit succeeded.
+ // Limit this policy to individually journaled file mutations and observed text.
+ const expectedImage=j.expected?.['path:'+key],body=(e.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('\n');
+ if(keepCurrent&&!j.opaque&&j.signatures?.['path:'+key]&&!e.isError&&e.content?.some(x=>x.type==='text')&&!e.content.some(x=>x.type==='image')&&(!expectedImage||e.details?.truncation?.truncated||fingerprint(body)!==expectedImage)){
+  s.keptFiles??=[];if(!s.keptFiles.includes(key))s.keptFiles.push(key);remember(s,j,key);j.paths=j.paths.filter(p=>p!==key);if(j.review===key){delete j.review;delete j.reviewCause}return true;
+ }
+ if(e.details?.truncation?.truncated){j.review=key;j.reviewCause='truncated';return true}delete j.reviewCause;const expected=j.expected?.['path:'+key];if(!expected){j.review=key;return true}if(expected){const body=e.content?.filter(x=>x.type==='text').map(x=>x.text).join('\n')??'';if(e.isError||fingerprint(body)!==expected){j.review=key;return true}}
  remember(s,j,key);j.paths=j.paths.filter(p=>p!==key);if(j.review===key)delete j.review;return true}
 export function missingRead(e){return e.toolName==='read'&&e.isError===true&&e.content?.some(x=>x.type==='text'&&/\bENOENT\b|no such file or directory/i.test(x.text))}
 export const unresolved=s=>!!(s.pendingEffects?.opaque||s.pendingEffects?.paths?.length);
