@@ -1,7 +1,7 @@
 """Real Pi RPC lifecycle + tools, deterministic localhost model. No provider keys."""
 import http.server, json, os, pathlib, queue, subprocess, tempfile, threading, time, sys, signal
 CASE=sys.argv[1] if len(sys.argv)>1 else 'success'
-assert CASE in ('success','pause','stop','recover','drift','limit','stall','coverage','prerequisite','design','design-recover','idea','steer','heal')
+assert CASE in ('success','pause','stop','recover','drift','limit','stall','coverage','prerequisite','design','design-recover','idea','steer','heal','quarantine')
 recovered=False
 ROOT = pathlib.Path(__file__).resolve().parent
 STEPS = []
@@ -41,9 +41,13 @@ class Model(http.server.BaseHTTPRequestHandler):
    if isinstance(step,str):STEPS.append('report');chunk({'content':step});chunk({},'stop')
    else:
     name,args=step;STEPS.append(name);chunk({'tool_calls':[{'index':0,'id':'call'+str(len(STEPS)),'type':'function','function':{'name':name,'arguments':json.dumps(args)}}]});chunk({},'tool_calls')
-  elif CASE=='heal':
+  elif CASE=='quarantine' and 'READ-ONLY RECOVERY, not an implementation iteration.' in prompt:
+   chunk({'content':'No pending files. The compound check failed; its effects are unknown.'});chunk({},'stop')
+  elif CASE in ('heal','quarantine'):
    actions=[('bash',{'command':'node tests/check.cjs'}),'bad report',('read',{'path':'result.txt'}),('write',{'path':'result.txt','content':'fixed'}),('bash',{'command':'node tests/check.cjs'}),json.dumps({'task':'T1','taskResult':'verified','action':'Repaired the offline check','checks':[{'tool':'bash','match':'fixture passed','note':'Executed offline test after the fix'}]})];step=actions[len(STEPS)]
-   if len(STEPS)==2:assert 'isolated offline test failed: expected fixed' in prompt,prompt[-1200:]
+   if CASE=='quarantine':
+    actions[0]=('bash',{'command':'echo first suite passed; node tests/check.cjs'});actions[3]=('edit',{'path':'result.txt','edits':[{'oldText':'broken','newText':'fixed'}]});step=actions[len(STEPS)]
+   if len(STEPS)==2:assert ('isolated offline test failed: expected fixed' if CASE=='heal' else 'set aside, not accepted') in prompt,prompt[-1200:]
    if isinstance(step,str):STEPS.append('report');chunk({'content':step});chunk({},'stop')
    else:
     name,args=step;STEPS.append(name);chunk({'tool_calls':[{'index':0,'id':'heal'+str(len(STEPS)),'type':'function','function':{'name':name,'arguments':json.dumps(args)}}]});chunk({},'tool_calls')
@@ -75,17 +79,17 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
  if CASE in ('coverage','prerequisite'):
   (ws/'GUIDE').write_text('Run helper.mjs');(ws/'helper.mjs').write_text('process.exit(9)')
   assert subprocess.run(['node','helper.mjs'],cwd=ws).returncode==9
- if CASE=='heal':
+ if CASE in ('heal','quarantine'):
   (ws/'tests').mkdir();(ws/'result.txt').write_text('broken');(ws/'tests/check.cjs').write_text("require('node:assert/strict').equal(require('fs').readFileSync('result.txt','utf8'), 'fixed', 'expected fixed'); console.log('fixture passed')")
  if CASE.startswith('design'):(ws/'DESIGN.md').write_text('Original user spec');(ws/'README.md').write_text('Must be playable offline.')
  env={**os.environ,'HOME':str(root),'USERPROFILE':str(root),'PI_SKIP_VERSION_CHECK':'1'}
- def launch():return subprocess.Popen([*(['node',os.environ['PI_TEST_CLI']] if 'PI_TEST_CLI' in os.environ else ['pi']),'--agent-dir',str(cfg),'--offline','--no-mcp','--no-skills','--no-context-files','--no-session','--mode','rpc','--provider','fixture','--model','fixture','--tools','read,write,bash' if CASE in ('coverage','heal') else 'read,write','-e',os.environ.get('PI_EVAL_EXTENSION',str(ROOT/'index.ts'))],env=env,cwd=ws,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')
+ def launch():return subprocess.Popen([*(['node',os.environ['PI_TEST_CLI']] if 'PI_TEST_CLI' in os.environ else ['pi']),'--agent-dir',str(cfg),'--offline','--no-mcp','--no-skills','--no-context-files','--no-session','--mode','rpc','--provider','fixture','--model','fixture','--tools','read,edit,write,bash' if CASE in ('coverage','heal','quarantine') else 'read,write','-e',os.environ.get('PI_EVAL_EXTENSION',str(ROOT/'index.ts'))],env=env,cwd=ws,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')
  p=launch();q=queue.Queue()
  def watch(proc):threading.Thread(target=lambda:[q.put(line) for line in proc.stdout],daemon=True).start()
  def command(msg):p.stdin.write(json.dumps({'type':'prompt','message':msg})+'\n');p.stdin.flush()
  watch(p);events=[];control_sent=False
  try:
-  goal={'heal':'Repair the offline fixture from README.md','idea': 'Make something worth watching from README.md','coverage':'Verify GUIDE and that helper.mjs succeeds','prerequisite':'Read GUIDE'}.get(CASE,'Create SETUP.md from README.md and verify every local path it references.')
+  goal={'quarantine':'Repair the offline fixture from README.md','heal':'Repair the offline fixture from README.md','idea': 'Make something worth watching from README.md','coverage':'Verify GUIDE and that helper.mjs succeeds','prerequisite':'Read GUIDE'}.get(CASE,'Create SETUP.md from README.md and verify every local path it references.')
   command('/loop design --from=README.md Make a game worth watching' if CASE.startswith('design') else '/loop start '+('--iterations=1 ' if CASE=='limit' else '')+goal);end=time.monotonic()+40
   while time.monotonic()<end:
    try: event=json.loads(q.get(timeout=1))
@@ -107,8 +111,8 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
    if CASE in ('pause','stop','limit','stall') and isinstance(msg,str) and msg.startswith(('paused:','stopped:')):break
    if isinstance(msg,str) and (msg.startswith('complete:') or (os.environ.get('PI_EVAL_COMPARE')=='1' and msg.startswith('paused:'))):break
   else:raise AssertionError('did not finish')
-  if CASE=='heal':
-   assert any(str(e.get('message','')).startswith('complete:') for e in events);assert (ws/'result.txt').read_text()=='fixed' and STEPS==['bash','report','read','write','bash','report'];assert not any(str(e.get('message','')).startswith('paused:') for e in events);print('Real Pi RPC: failed offline assertion + malformed report recovered and verified with no operator input');sys.exit(0)
+  if CASE in ('heal','quarantine'):
+   assert any(str(e.get('message','')).startswith('complete:') for e in events);assert (ws/'result.txt').read_text()=='fixed' and STEPS==['bash','report','read','write' if CASE=='heal' else 'edit','bash','report'];assert not any(str(e.get('message','')).startswith('paused:') for e in events);print('Real Pi RPC: failed offline assertion + malformed report recovered and verified with no operator input');sys.exit(0)
   if CASE=='steer':assert control_sent and any('Keep all setup instructions offline.' in str(e.get('message','')) and 'FINAL AUDIT in a separate iteration' in str(e.get('message','')) for e in events)
   if CASE=='idea':
    assert any(str(e.get('message','')).startswith('complete:') for e in events) and (ws/'result.txt').exists() and (ws/'DESIGN.md').exists();print('Real Pi RPC: one vague start through design, planning, execution and final audit');sys.exit(0)
