@@ -6,6 +6,7 @@ import {journal} from './verification.mjs';
 import {registerLoop,parseReport} from './controller.mjs';
 
 test('accept only a terminal JSON checkpoint, including a fenced report after prose',()=>{assert.equal(parseReport('Inspected the file.\n```json\n{"state":"more"}\n```').state,'more');assert.throws(()=>parseReport('```json\n{"state":"done"}\n```\nBut it failed.'))});
+test('intake prose and examples cannot hide the final task board when JSON strings contain Markdown',()=>{const r={route:'specified',reason:'Follow `GAME_SPEC.md`',tasks:[{acceptance:'Render `index.html`; document ``` fences.'}]};const msg=['Earlier example:', '```json', '{"state":"done"}', '```', 'Actual intake result:', '```json', JSON.stringify(r,null,2),'```'].join('\r\n');assert.deepEqual(parseReport(msg),r);assert.throws(()=>parseReport(msg+'\nActually, not done.'));assert.throws(()=>parseReport(msg.replace('"route":','BROKEN:')))});
 // Drive the real controller with controllable Pi events and a fault-injectable store.
 function fixture(t,initial=null){
  const hooks={},messages=[],notices=[];let handler,state=initial,aborts=0,fail=false;

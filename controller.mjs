@@ -5,11 +5,16 @@ import {designGate,designPrompt,designSources,finishDesign,newDesign,referencedS
 import {boardStatus,initWorkflow,selectTask,flowPrompt,flowGate,inspectAllowed,markSource,finishWorkflow,resumeWorkflow} from './workflow.mjs';
 // Accept a final fenced JSON report after a human-readable summary. Never guess
 // fields or use an earlier example when the response ends in unrelated prose.
-export function parseReport(text){const end=text.trim().match(/(?:^|\n)```(?:json)?[^\S\n]*\n([^`]*?)\n```$/i);return JSON.parse(end?end[1]:text.replace(/^```(?:json)?\s*|\s*```$/g,''))}
+export function parseReport(text){
+ const src=text.trim();if(!src.endsWith('\n```'))return JSON.parse(src);
+ const lines=src.split(/\r?\n/);lines.pop();
+ for(let i=lines.length-1;i>=0;i--)if(/^```(?:json)?[ \t]*$/i.test(lines[i]))return JSON.parse(lines.slice(i+1).join('\n'));
+ throw new SyntaxError('Missing opening JSON fence');
+}
 export function registerLoop(pi, openStore=store){
  let db,s,ctx,timer,deadline,owned=false,expected='',inRun=false,last='',seen=[],inspectFirst=false;
  const cancel=()=>{clearTimeout(timer);clearTimeout(deadline);expected='';inRun=false;owned=false;seen=[];last=''};
- const show=()=>ctx.ui.notify(status(s)+(s?.workflow?'\n'+boardStatus(s.workflow):'')+`\nWorkspace: ${ctx.cwd}\nController: 1.4.3; validator: ${coreVersion}`, 'info');
+ const show=()=>ctx.ui.notify(status(s)+(s?.workflow?'\n'+boardStatus(s.workflow):'')+`\nWorkspace: ${ctx.cwd}\nController: 1.4.4; validator: ${coreVersion}`, 'info');
  let sessionEpoch=0;
  let unsaved=false, draining=false, batchCalls=0, batchMayMutate=false;
  const pages=new Map(),missing=new Set();let triageFound=false;

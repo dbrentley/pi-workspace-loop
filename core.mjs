@@ -4,7 +4,7 @@ import { mkdirSync, realpathSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import {addRequirements,blocker,describe,executions,inferRequirements,localPath,observe} from './verification.mjs';
-export const coreVersion='1.4.3';
+export const coreVersion='1.4.4';
 export const hash=x=>createHash('sha256').update(x).digest('hex');
 // Private, per-real-workspace, transactional checkpoint. Compare revisions so two Pi
 // windows cannot both claim an iteration. Never store tool outputs or a transcript.
