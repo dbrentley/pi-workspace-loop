@@ -25,6 +25,10 @@ Then run `/reload` and `/loop status` inside Pi. `No workspace loop.` means the 
 /loop stop
 ```
 
+For internet-only research with the Chrome DevTools MCP tools configured, use `/loop start --web-only Research the game Adventure Land and cite sources`. This mode permits tool discovery, opening a new HTTPS page and taking a text snapshot of a page opened by this run; it does not permit reading local files or inspecting arbitrary existing tabs. The answer is delivered as prose with a source URL and a quote matched against a successful snapshot. This grounds a citation, not every assertion in the answer. No browser tools or permissions are installed by the extension. Outside that mode, discovery is also allowed during recovery, but it never counts as proof that a goal was met.
+
+`/loop status` prints the loaded controller version. After updating, check that version before resuming; if `/reload` still shows the old version, exit Pi and reopen the session in the same workspace. Successful inspecting tools now print receipt IDs. During a final audit, finish shell work first, then inspect the artifacts and cite current receipts; failed commands cannot verify a result.
+
 Optional caps go before the goal: `/loop start --iterations=6 --minutes=8 GOAL`. Stop ends a run permanently. `/loop resume --until-done` explicitly removes limits on a paused run. Closing Pi stops execution; reopen the same workspace and resume explicitly. Inspect any partially completed action before retrying.
 
 User clarifications persist across iterations. Pause and takeover request interruption and block subsequent tool calls from the draining run; they do not roll back actions already in flight. If a checkpoint fails to save, the loop stops scheduling; fix the storage problem and check `/loop status` in the same window before resuming. An inspection from before a potentially mutating tool call (or in the same mixed parallel batch) cannot verify the later state. Use a fresh read or a separate test command.

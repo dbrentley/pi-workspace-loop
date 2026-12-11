@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, realpathSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+export const coreVersion='1.1.0';
 export const hash=x=>createHash('sha256').update(x).digest('hex');
 // Private, per-real-workspace, transactional checkpoint. Compare revisions so two Pi
 // windows cannot both claim an iteration. Never store tool outputs or a transcript.
@@ -23,11 +24,11 @@ export const remaining=s=>s.left===null?Infinity:Math.max(0,s.left-(s.phase==='a
 export function halt(s,phase,reason){if(s.left!==null)s.left=remaining(s);Object.assign(s,{phase,reason,pid:0});return s}
 export function reserve(s){if(s.phase!=='active')return false;if(!remaining(s)||(s.max!==null&&s.i>=s.max)){halt(s,'paused','Budget exhausted');return false} s.i++;return true}
 export function resume(s){if(s.phase==='paused'&&!s.budgetVersion){s.max=null;s.left=null;s.budgetVersion=2}if(s.phase!=='paused'||(s.left!==null&&!s.left)||(s.max!==null&&s.i>=s.max))throw Error('Only paused runs with budget can resume.');Object.assign(s,{phase:'active',since:Date.now(),pid:process.pid,reason:'',stalls:0,next:'Inspect the effects of the last step BEFORE retrying. '+s.next.slice(-250)});return s}
-export function receipt(name,result,input={}){if(!/^(read|grep|ls|find|bash|mcp__.*(?:search|fetch|read|list|get).*)$/.test(name)||result.isError||result.details?.exitCode>0)return null;const body=(result.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('\n');if(!body)return null;return {name,body,digest:hash(name+'\n'+(input.path||'')+'\n'+body).slice(0,16)}}
+export function receipt(name,result,input={}){if(!/^(read|grep|ls|find|bash|mcp__chrome_devtools__take_snapshot|mcp__.*(?:search|fetch|read|list|get).*)$/.test(name)||result.isError||result.details?.exitCode>0)return null;const body=(result.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('\n');if(!body)return null;return {name,body,digest:hash(name+'\n'+(input.path||'')+'\n'+body).slice(0,16)}}
 export function finish(s,r,receipts){if(s.phase!=='active')return;let progress=false;try{
  if(!['more','done','blocked'].includes(r?.state))throw new ReportError('expected JSON with state more, done, or blocked');const fields={};for(const k of ['scope','criteria','plan','action','next'])fields[k]=clean(r[k],k);
  if(r.checks!=null&&!Array.isArray(r.checks))throw new ReportError('checks must be an array');
- const evidence=(r.checks||[]).map((c,i)=>{const source=receipts.find(v=>v.name===c?.tool&&typeof c.match==='string'&&c.match.trim().length>=3&&v.body.includes(c.match));if(!source)throw new ReportError(`checks[${i}] did not match a current successful inspection; cite an exact output fragment`);return {tool:source.name,id:source.digest,note:clean(c.note,`checks[${i}].note`)}});
+ const evidence=(r.checks||[]).map((c,i)=>{const source=receipts.find(v=>v.name===c?.tool&&(!c.id||c.id===v.digest)&&typeof c.match==='string'&&c.match.trim().length>=3&&v.body.includes(c.match));if(!source)throw new ReportError(`checks[${i}] did not match a current successful inspection; use a fresh successful read after the LAST shell call/edit and cite its exact output. Valid receipts: ${receipts.map(v=>v.name+':'+v.digest).join(', ')||'none'}`);return {tool:source.name,id:source.digest,note:clean(c.note,`checks[${i}].note`)}});
  if(r.state!=='blocked'&&!evidence.length)throw new ReportError('no successful inspection cited');progress=evidence.some(v=>!s.evidence.some(e=>e.id===v.id));
  Object.assign(s,{scope:s.scope==='Requested goal only'?fields.scope:s.scope,criteria:s.criteria==='Derive from request'?fields.criteria:s.criteria,plan:fields.plan,next:fields.next,actions:[...s.actions,fields.action].slice(-8),evidence:[...s.evidence,...evidence.filter(v=>!s.evidence.some(e=>e.id===v.id))].slice(-24)});
  if(!remaining(s))return halt(s,'paused','Elapsed-time limit');if(r.state==='blocked')return halt(s,'paused',fields.next);if(r.state==='done')return halt(s,'complete','Criteria checked: '+fields.action);
