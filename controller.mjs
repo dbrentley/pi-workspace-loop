@@ -14,7 +14,7 @@ export function parseReport(text){
 export function registerLoop(pi, openStore=store){
  let db,s,ctx,timer,deadline,owned=false,expected='',inRun=false,last='',seen=[],inspectFirst=false;
  const cancel=()=>{clearTimeout(timer);clearTimeout(deadline);expected='';inRun=false;owned=false;seen=[];last=''};
- const show=()=>ctx.ui.notify(status(s)+(s?.workflow?'\n'+boardStatus(s.workflow):'')+`\nWorkspace: ${ctx.cwd}\nController: 1.4.4; validator: ${coreVersion}`, 'info');
+ const show=()=>ctx.ui.notify(status(s)+(s?.workflow?'\n'+boardStatus(s.workflow):'')+`\nWorkspace: ${ctx.cwd}\nController: 1.4.5; validator: ${coreVersion}`, 'info');
  let sessionEpoch=0;
  let unsaved=false, draining=false, batchCalls=0, batchMayMutate=false;
  const pages=new Map(),missing=new Set();let triageFound=false;
