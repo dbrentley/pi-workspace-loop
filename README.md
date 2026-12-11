@@ -4,16 +4,7 @@ Give Pi a goal once. `/loop` runs one step at a time, asks for verification, and
 
 ## Install
 
-Requires Git, Pi 1.9.x, and Node 22.13+. This repository is private. On each new machine, if Git does not already have HTTPS access, install [GitHub CLI](https://cli.github.com/) and run:
-
-```sh
-gh auth login --hostname github.com --git-protocol https --web
-gh auth setup-git
-```
-
-Sign in with a GitHub account that has access to `dbrentley/pi-workspace-loop`. On a headless machine, open the device authorization page on another computer. If Git prompts for a GitHub password, cancel with Ctrl+C and complete the login above; do not enter your account password.
-
-Install from your shell:
+Requires Git, Pi 1.9.x, and Node 22.13+. No GitHub account, token, or SSH key is required. Install from your shell:
 
 ```sh
 pi install git:github.com/dbrentley/pi-workspace-loop
