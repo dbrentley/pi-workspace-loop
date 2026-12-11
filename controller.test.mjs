@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as wait} from 'node:timers/promises';
-import {registerLoop} from './index.ts';
+import {registerLoop} from './controller.mjs';
 
 // Drive the real controller with controllable Pi events and a fault-injectable store.
 function fixture(t){

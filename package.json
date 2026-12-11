@@ -5,6 +5,6 @@
   "keywords": ["pi-package"],
   "engines": { "node": ">=22.13.0" },
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*" },
-  "scripts": { "test": "node --experimental-strip-types --test core.test.mjs controller.test.mjs" },
+  "scripts": { "test": "node --test core.test.mjs controller.test.mjs" },
   "pi": { "extensions": ["./index.ts"] }
 }
