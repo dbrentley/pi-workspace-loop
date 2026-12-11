@@ -1,7 +1,7 @@
 """Real Pi RPC lifecycle + tools, deterministic localhost model. No provider keys."""
 import http.server, json, os, pathlib, queue, subprocess, tempfile, threading, time, sys, signal
 CASE=sys.argv[1] if len(sys.argv)>1 else 'success'
-assert CASE in ('success','pause','stop','recover','limit','stall')
+assert CASE in ('success','pause','stop','recover','drift','limit','stall','coverage','prerequisite')
 recovered=False
 ROOT = pathlib.Path(__file__).resolve().parent
 STEPS = []
@@ -10,7 +10,7 @@ class Model(http.server.BaseHTTPRequestHandler):
  def do_POST(self):
   req=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
   msgs=req['messages']; turn=1 if CASE=='stall' else 1+sum(x=='report' for x in STEPS); after=msgs[-1]['role']=='tool'
-  if CASE=='recover' and not recovered and STEPS[-1:]==['write']:
+  if CASE in ('recover','drift') and not recovered and STEPS[-1:]==['write']:
    p.kill();return
   if recovered and turn==2 and not after: after_write_recovery=True
   else: after_write_recovery=False
@@ -18,7 +18,16 @@ class Model(http.server.BaseHTTPRequestHandler):
   def chunk(delta,finish=None):
    obj={'id':'chatcmpl-loop','model':'fixture','object':'chat.completion.chunk','created':1,'choices':[{'index':0,'delta':delta,'finish_reason':finish}]}; self.wfile.write(('data: '+json.dumps(obj)+'\n\n').encode())
   chunk({'role':'assistant'}); source='Run ./setup.sh from this directory.'
-  if not after or (turn==2 and STEPS[-1]=='write'):
+  if CASE in ('coverage','prerequisite'):
+   def terminal(state,action,checks,next='none'):
+    return dict(state=state,scope='workspace',criteria='meet the user goal',plan='inspect and verify',action=action,next=next,checks=checks)
+   guide=dict(tool='read',match='Run helper.mjs',note='read GUIDE'); run=dict(tool='bash',match='helper ok',note='executed helper')
+   actions=[('read',{'path':'GUIDE'}),terminal('done','Read only guide',[guide]),('bash',{'command':'node helper.mjs'}),('write',{'path':'helper.mjs','content':"console.log('helper ok')"}),('bash',{'command':'node helper.mjs'}),('read',{'path':'GUIDE'}),terminal('done','Verified both',[guide,run])] if CASE=='coverage' else [terminal('blocked','No inspection',[],'Need user to provide guide'),('read',{'path':'GUIDE'}),terminal('done','Verified guide',[guide])]
+   step=actions[len(STEPS)]
+   if isinstance(step,dict):STEPS.append('report');chunk({'content':json.dumps(step)});chunk({},'stop')
+   else:
+    name,args=step;STEPS.append(name);chunk({'tool_calls':[{'index':0,'id':'call'+str(len(STEPS)),'type':'function','function':{'name':name,'arguments':json.dumps(args)}}]});chunk({},'tool_calls')
+  elif not after or (turn==2 and STEPS[-1]=='write'):
    name='write' if turn==2 and not after and not after_write_recovery else 'read'; path='README.md' if turn==1 else ('setup.sh' if turn==3 else 'SETUP.md'); args={'path':path}
    if name=='write': args['content']=source+'\n'
    STEPS.append(name);chunk({'tool_calls':[{'index':0,'id':'call'+str(len(STEPS)),'type':'function','function':{'name':name,'arguments':json.dumps(args)}}]});chunk({},'tool_calls')
@@ -30,30 +39,48 @@ class Model(http.server.BaseHTTPRequestHandler):
 with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
  root=pathlib.Path(tmp);ws=root/'project';cfg=root/'agent';ws.mkdir();cfg.mkdir();(ws/'README.md').write_text('Run ./setup.sh from this directory.\n');(ws/'setup.sh').write_text('#!/bin/sh\nexit 0\n')
  srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),Model);threading.Thread(target=srv.serve_forever,daemon=True).start();(cfg/'models.json').write_text(json.dumps({'providers':{'fixture':{'baseUrl':f'http://127.0.0.1:{srv.server_port}/v1','api':'openai-completions','apiKey':'fixture','models':[{'id':'fixture','name':'fixture','contextWindow':64000,'maxTokens':4096}]}}}))
+ if CASE in ('coverage','prerequisite'):
+  (ws/'GUIDE').write_text('Run helper.mjs');(ws/'helper.mjs').write_text('process.exit(9)')
+  assert subprocess.run(['node','helper.mjs'],cwd=ws).returncode==9
  env={**os.environ,'HOME':str(root),'USERPROFILE':str(root),'PI_SKIP_VERSION_CHECK':'1'}
- def launch():return subprocess.Popen([*(['node',os.environ['PI_TEST_CLI']] if 'PI_TEST_CLI' in os.environ else ['pi']),'--agent-dir',str(cfg),'--offline','--no-mcp','--no-skills','--no-context-files','--no-session','--mode','rpc','--provider','fixture','--model','fixture','--tools','read,write','-e',str(ROOT/'index.ts')],env=env,cwd=ws,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')
+ def launch():return subprocess.Popen([*(['node',os.environ['PI_TEST_CLI']] if 'PI_TEST_CLI' in os.environ else ['pi']),'--agent-dir',str(cfg),'--offline','--no-mcp','--no-skills','--no-context-files','--no-session','--mode','rpc','--provider','fixture','--model','fixture','--tools','read,write,bash' if CASE=='coverage' else 'read,write','-e',os.environ.get('PI_EVAL_EXTENSION',str(ROOT/'index.ts'))],env=env,cwd=ws,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')
  p=launch();q=queue.Queue()
  def watch(proc):threading.Thread(target=lambda:[q.put(line) for line in proc.stdout],daemon=True).start()
  def command(msg):p.stdin.write(json.dumps({'type':'prompt','message':msg})+'\n');p.stdin.flush()
  watch(p);events=[];control_sent=False
  try:
-  command('/loop start '+('--iterations=1 ' if CASE=='limit' else '')+'Create SETUP.md from README.md and verify every local path it references.');end=time.monotonic()+40
+  goal={'coverage':'Verify GUIDE and that helper.mjs succeeds','prerequisite':'Read GUIDE'}.get(CASE,'Create SETUP.md from README.md and verify every local path it references.')
+  command('/loop start '+('--iterations=1 ' if CASE=='limit' else '')+goal);end=time.monotonic()+40
   while time.monotonic()<end:
    try: event=json.loads(q.get(timeout=1))
    except queue.Empty:
     if p.poll() is not None:
-     if CASE=='recover' and not recovered:
-      assert (ws/'SETUP.md').exists();recovered=True;p=launch();watch(p);command('/loop status');continue
+     if CASE in ('recover','drift') and not recovered:
+      assert (ws/'SETUP.md').exists()
+      if CASE=='drift':(ws/'SETUP.md').write_text('User changed this file after the crash.')
+      recovered=True;p=launch();watch(p);command('/loop status');continue
      break
     continue
    events.append(event);msg=event.get('message','');
-   if CASE=='recover' and recovered and not control_sent and isinstance(msg,str) and msg.startswith('paused:'):
+   if CASE in ('recover','drift') and recovered and not control_sent and isinstance(msg,str) and msg.startswith('paused:'):
     assert 'Interrupted' in msg;time.sleep(.5);assert STEPS.count('write')==1;control_sent=True;command('/loop resume')
+   if CASE=='drift' and control_sent and isinstance(msg,str) and msg.startswith('paused:') and 'does not match the intended write' in msg:break
    if CASE in ('pause','stop') and event.get('type')=='agent_settled' and not control_sent:
     control_sent=True;command('/loop '+CASE)
    if CASE in ('pause','stop','limit','stall') and isinstance(msg,str) and msg.startswith(('paused:','stopped:')):break
-   if isinstance(msg,str) and msg.startswith('complete:'):break
+   if isinstance(msg,str) and (msg.startswith('complete:') or (os.environ.get('PI_EVAL_COMPARE')=='1' and msg.startswith('paused:'))):break
   else:raise AssertionError('did not finish')
+  if CASE in ('coverage','prerequisite'):
+   if os.environ.get('PI_EVAL_COMPARE')=='1':
+    phases=[e['message'].split(':',1)[0] for e in events if isinstance(e.get('message'),str) and e['message'].startswith(('complete:','paused:','active:'))]
+    phase=phases[-1] if phases else 'unknown';ok=(ws/'GUIDE').read_text()=='Run helper.mjs' and (CASE!='coverage' or subprocess.run(['node','helper.mjs'],cwd=ws,capture_output=True).returncode==0)
+    print('EVAL',json.dumps(dict(case=CASE,phase=phase,oracle_pass=ok,accepted=(ok and phase=='complete'),false_complete=(not ok and phase=='complete'),unnecessary_block=(ok and phase=='paused'),steps=STEPS)));sys.exit(0)
+   assert any(str(e.get('message','')).startswith('complete:') for e in events)
+   if CASE=='coverage':assert STEPS==['read','report','bash','write','bash','read','report'] and subprocess.run(['node','helper.mjs'],cwd=ws,capture_output=True).stdout.strip()==b'helper ok'
+   else:assert STEPS==['report','read','report'] and (ws/'GUIDE').read_text()=='Run helper.mjs'
+   print('Real Pi RPC:',CASE,'completed after correcting the premature report');sys.exit(0)
+  if CASE=='drift':
+   assert STEPS.count('write')==1 and (ws/'SETUP.md').read_text()=='User changed this file after the crash.';assert any('does not match the intended write' in str(e.get('message','')) for e in events);print('Real Pi RPC: drift paused without overwriting user changes');sys.exit(0)
   if CASE in ('pause','stop','limit','stall'):
    time.sleep(.8);assert STEPS==['read','report']*(5 if CASE=='stall' else 1),STEPS;assert not (ws/'SETUP.md').exists();print('Real RPC:',CASE,'prevented further continuation');sys.exit(0)
   assert any(str(e.get('message','')).startswith('complete:') for e in events);assert (ws/'SETUP.md').read_text()==(ws/'README.md').read_text();assert (ws/'setup.sh').is_file();assert STEPS==['read','report','write','read','report','read','report'],STEPS
