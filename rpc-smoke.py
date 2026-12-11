@@ -60,7 +60,7 @@ class Model(http.server.BaseHTTPRequestHandler):
    STEPS.append(name);chunk({'tool_calls':[{'index':0,'id':'call'+str(len(STEPS)),'type':'function','function':{'name':name,'arguments':json.dumps(args)}}]});chunk({},'tool_calls')
   else:
    STEPS.append('report');state='done' if turn==3 else 'more';action=['Inspected README.md','Wrote and read SETUP.md','Verified setup.sh referenced by SETUP.md'][turn-1];match='#!/bin/sh' if turn==3 else source
-   report=dict(state=state,scope='Local documentation only',criteria='SETUP.md follows README.md and every referenced local path exists',plan='Inspect, write, verify',action=action,next=['Write SETUP.md','Read referenced setup.sh','none'][turn-1],checks=[dict(tool='read',match=match,note=action)])
+   report=dict(state=state,remaining='Finish writing and verifying the setup document',scope='Local documentation only',criteria='SETUP.md follows README.md and every referenced local path exists',plan='Inspect, write, verify',action=action,next=['Write SETUP.md','Read referenced setup.sh','none'][turn-1],checks=[dict(tool='read',match=match,note=action)])
    chunk({'content':json.dumps(report)});chunk({},'stop')
   self.wfile.write(b'data: [DONE]\n\n');self.wfile.flush()
 with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
    if CASE in ('pause','stop','limit','stall') and isinstance(msg,str) and msg.startswith(('paused:','stopped:')):break
    if isinstance(msg,str) and (msg.startswith('complete:') or (os.environ.get('PI_EVAL_COMPARE')=='1' and msg.startswith('paused:'))):break
   else:raise AssertionError('did not finish')
-  if CASE=='steer':assert control_sent and any('Keep all setup instructions offline.' in str(e.get('message','')) and str(e.get('message','')).startswith('complete:') for e in events)
+  if CASE=='steer':assert control_sent and any('Keep all setup instructions offline.' in str(e.get('message','')) and 'FINAL AUDIT in a separate iteration' in str(e.get('message','')) for e in events)
   if CASE=='idea':
    assert any(str(e.get('message','')).startswith('complete:') for e in events) and (ws/'result.txt').exists() and (ws/'DESIGN.md').exists();print('Real Pi RPC: one vague start through design, planning, execution and final audit');sys.exit(0)
   if CASE.startswith('design'):
