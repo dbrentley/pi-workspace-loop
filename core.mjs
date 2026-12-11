@@ -4,7 +4,7 @@ import { mkdirSync, realpathSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import {addRequirements,blocker,describe,executions,inferRequirements,localPath,observe} from './verification.mjs';
-export const coreVersion='1.4.6';
+export const coreVersion='1.4.7';
 export const hash=x=>createHash('sha256').update(x).digest('hex');
 // Private, per-real-workspace, transactional checkpoint. Compare revisions so two Pi
 // windows cannot both claim an iteration. Never store tool outputs or a transcript.
@@ -37,4 +37,25 @@ export function finish(s,r,receipts,env={}){if(s.phase!=='active')return;let pro
  }catch(error){s.next='Repair the report; do not redo finished work. Reinspect the relevant artifact and retry: '+(error instanceof ReportError?error.message:'invalid checkpoint report')}s.stalls=progress?0:s.stalls+1;if(s.stalls>=4)halt(s,'paused','Four attempts without verified progress. '+s.next);else if(s.stalls>=2)s.next='Recovery: diagnose the failed check, try a different verification method or advance a different unmet criterion. Previous next step: '+s.next.slice(-200);else if(!remaining(s)||(s.max!==null&&s.i>=s.max))halt(s,'paused','Budget exhausted; see pending step.');}
 // Tripwires, not a sandbox: keep Pi's existing tool permissions and approval hooks.
 export function consequential(name,input={}){return (name==='bash'&&/(?:\b(?:pkill|killall)\b|\bgit\s+push\b|\bnpm\s+publish\b|\bterraform\s+(?:apply|destroy)\b|\bkubectl\s+(?:apply|delete)\b|\brm\s+-[^\s]*r[^\s]*f|\bcurl\b[^\n]*(?:--data|--upload-file|-X\s*(?:POST|PUT|DELETE)))/i.test(input.command||''))||(/^mcp__/.test(name)&&/(?:__|_)(?:send|publish|deploy|purchase|delete)(?:_|$)/.test(name))}
+// Operator UI only. Do not send these instructions to the agent as its work plan.
+export function pauseNotice(s){
+ const reason=s.reason||'', j=s.pendingEffects, limit=s.budgetVersion&&((s.max!=null&&s.i>=s.max)||(s.left!=null&&s.left<=0));
+ const resume='/loop resume'+(limit?' --until-done':'');
+ const brief=text=>String(text||'').replace(/\s+/g,' ').trim().slice(0,240);
+ const card=(why,...lines)=>['paused: '+why,...lines,...(limit?['Budget: resuming with --until-done removes your time and iteration limits.']:[])].join('\n');
+ if(/^Storage failure/.test(reason))return card('The checkpoint was not saved.','Do now: fix the storage error before restarting Pi. Inspect any partial changes.','Then check the saved state: /loop status');
+ if(j?.review&&(s.design||s.keepOnResume||!j.signatures?.['path:'+j.review]))return card('A file needs your decision: '+brief(j.review),'Do now: inspect the current file. Is it the version you want to keep?','Only if yes, run: '+resume+' --reconciled','If unsure, leave the loop paused. This accepts the file, not the task.');
+ if(j?.opaque&&/^Read-only recovery:|^Interrupted action has unknown effects|^Recovery is incomplete/.test(reason)){
+  const ops=(j.operations||[]).filter(o=>o.result!=='returned');const iterations=[...new Set(ops.map(o=>o.iteration).filter(Number.isInteger))];const where=iterations.length?' in iteration'+(iterations.length===1?' ':'s ')+iterations.slice(-4).join(', '):'';
+  const subject=ops.length&&ops.every(o=>o.tool==='bash')?'shell commands':'tool calls';
+  return card('Review earlier '+subject+' before continuing.','Decision: are you willing to continue with the effects of the '+subject+where+' as they are?','Already reviewed and yes? Run: '+resume+' --reconciled','Not reviewed? Send Pi: Inspect the earlier calls read-only. What files, processes, or external state might have changed? Do not rerun anything.','Still unsure? Leave it paused. Acknowledging does not mark the task verified.');
+ }
+ if(j?.paths?.length||j?.opaque)return card('Interrupted work needs inspection.','Do now: run '+resume,'Pi will inspect before making changes. No manual acknowledgment is needed to start inspection.');
+ if(/^Consequential action/.test(reason))return card('An action was blocked before it ran.','Do now: review the blocked tool call. Decide how to proceed outside the loop; resuming does not authorize it.','To continue without that action, type '+resume+' followed by your alternative.');
+ if(/^(Budget exhausted|Elapsed-time limit)/.test(reason)||limit)return card('The run reached its limit.','If you want it to continue without limits, run: /loop resume --until-done','Otherwise leave it paused.');
+ if(/^(Four attempts|Workflow needs attention|Design verification stalled)/.test(reason))return card('Pi could not verify the last step.', 'Issue: '+brief(reason.replace(/^(?:Workflow needs attention: |Four attempts without verified progress\. |Design verification stalled: )/,'')),'Do now: run '+resume+' to retry from saved work. If you know what should change, add that instruction after the command.');
+ if(/^(Paused by user|Interrupted|Other input|Other Pi work|User or other extension|Session closed|Could not dispatch)/.test(reason))return card(brief(reason),'When ready to continue, run: '+resume);
+ if(/^Missing file observed:/.test(reason))return card('A required file is missing.','Do now: supply or restore '+brief(reason.replace(/^Missing file observed:\s*/, '').split('. ')[0])+'.','Then run: '+resume);
+ return card('Pi needs your input.','Issue: '+brief(reason||s.next),'Do now: type '+resume+' followed by your answer or the safe alternative you want Pi to use. Do not paste credentials.');
+}
 export function status(s){return s?`${s.phase}: ${s.goal}${s.design?'\nDesign only: '+s.design.file+' | '+s.design.stage+(s.design.gap?' | last gap: '+s.design.gap:''):''}${s.clarifications?.length?'\nUser clarifications:\n'+s.clarifications.join('\n'):''}\n${s.i}/${s.max??'unlimited'} iterations; ${s.left===null?'no time limit':Math.ceil(remaining(s)/1000)+'s remaining'}\nScope: ${s.scope}\nCriteria: ${s.criteria}${s.requirements?.length?'\nRequired checks: '+describe(s):''}${s.pendingEffects&&s.phase!=='complete'?'\nUnsettled effects: '+[...s.pendingEffects.paths,...(s.pendingEffects.opaque?['unknown target (inspect before replay)']:[])].join(', '):''}${s.keptFiles?.length?'\nPreserved on disk (not acceptance evidence): '+s.keptFiles.join(', '):''}\nPlan: ${s.plan}\nLast checkpointed action: ${s.actions.at(-1)||'none yet'}\nVerified: ${s.evidence.slice(-4).map(e=>e.note+' ['+e.tool+':'+e.id+']').join('; ')||'no checks accepted yet (existing files may contain work)'}\nNext: ${s.next}${s.reason?'\nReason: '+s.reason:''}`:'No workspace loop.'}

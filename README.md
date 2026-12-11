@@ -27,6 +27,8 @@ Then run `/reload` and `/loop status` inside Pi. `No workspace loop.` means the 
 
 For internet-only research with the Chrome DevTools MCP tools configured, use `/loop start --web-only Research the game Adventure Land and cite sources`. This mode permits tool discovery, opening a new HTTPS page and taking a text snapshot of a page opened by this run; it does not permit reading local files or inspecting arbitrary existing tabs. The answer is delivered as prose with a source URL and a quote matched against a successful snapshot. This grounds a citation, not every assertion in the answer. No browser tools or permissions are installed by the extension. Outside that mode, discovery is also allowed during recovery, but it never counts as proof that a goal was met.
 
+When a run pauses, Pi shows a short operator notice: why it stopped, what you need to do, and the command to type. Acknowledging uncertain effects is conditional on your review; it is never the default just because a run paused. `/loop status` repeats that notice first and then shows the full debug details (goal, task board, agent next step, reason and receipts).
+
 `/loop status` prints the loaded controller version. After updating, check that version before resuming; if `/reload` still shows the old version, exit Pi and reopen the session in the same workspace. Successful inspecting tools now print receipt IDs. During a final audit, finish shell work first, then inspect the artifacts and cite current receipts; failed commands cannot verify a result.
 
 ### One command, from idea or requirements to delivery (1.4)

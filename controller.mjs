@@ -1,4 +1,4 @@
-import {coreVersion,clean,store,start,reserve,finish,remaining,resume,halt,status,receipt,consequential,userText} from './core.mjs';
+import {coreVersion,clean,store,start,reserve,finish,remaining,resume,halt,status,pauseNotice,receipt,consequential,userText} from './core.mjs';
 import {addRequirements,duplicate,remember,inferRequirements,invalidate,journal,localPath,missingRead,opaqueLabel,opaqueResult,reconcileRead,unresolved} from './verification.mjs';
 import {browser,webMode,webAllowed,recordPage,webPrompt,webReport} from './web.mjs';
 import {designGate,designPrompt,designSources,finishDesign,newDesign,referencedSources} from './design.mjs';
@@ -14,7 +14,7 @@ export function parseReport(text){
 export function registerLoop(pi, openStore=store){
  let db,s,ctx,timer,deadline,owned=false,expected='',inRun=false,last='',seen=[],inspectFirst=false;
  const cancel=()=>{clearTimeout(timer);clearTimeout(deadline);expected='';inRun=false;owned=false;seen=[];last=''};
- const show=()=>ctx.ui.notify(status(s)+(s?.workflow?'\n'+boardStatus(s.workflow):'')+`\nWorkspace: ${ctx.cwd}\nController: 1.4.6; validator: ${coreVersion}`, 'info');
+ const show=(full=false)=>{const paused=s?.phase==='paused';const detail=()=>status(s)+(s?.workflow?'\n'+boardStatus(s.workflow):'');const message=paused?pauseNotice(s)+(full?'\n\n--- Debug details ---\n'+detail():'\nFull goal, task board and receipts: /loop status'):detail();ctx.ui.notify(message+`\nWorkspace: ${ctx.cwd}\nController: 1.4.7; validator: ${coreVersion}`,paused?'warning':'info')};
  let sessionEpoch=0;
  let unsaved=false, draining=false, batchCalls=0, batchMayMutate=false;
  const pages=new Map(),missing=new Set();let triageFound=false;
@@ -23,7 +23,7 @@ export function registerLoop(pi, openStore=store){
  function interrupt(){if(!inRun&&!expected)return;draining=true;ctx.abort()}
  function persist(){
   try{db.put(s);unsaved=false;return true}catch(error){
-   interrupt();cancel();if(s.phase==='active')halt(s,'paused','Storage failure; inspect partial effects.');unsaved=true;ctx.ui.notify(`Loop halted: checkpoint NOT saved (${String(error)}). Inspect existing effects before retrying.`, 'error');return false
+   interrupt();cancel();if(s.phase==='active')halt(s,'paused','Storage failure; inspect partial effects.');unsaved=true;ctx.ui.notify(`paused: Checkpoint NOT saved.\nDo now: fix the storage error before restarting Pi. Then run /loop status and inspect partial changes before resuming.\nStorage error: ${String(error)}`, 'error');return false
   }
  }
  function end(phase,why,abort=false){if(abort)interrupt();cancel();halt(s,phase,why);if(persist())show()}
@@ -81,7 +81,7 @@ export function registerLoop(pi, openStore=store){
   s.needsInspection=inspectFirst||(s.phase!=='complete'&&s.stalls>0&&possiblyChanged&&!s.reportRepair);if(!s.needsInspection){s.pendingEffects=null;s.keepOnResume=false}seen=[];if(!persist())return;if(s.phase==='active'){inspectFirst=s.needsInspection;schedule()}else{cancel();show()}});
  pi.registerCommand('loop',{description:'start [--web-only] [--iterations=N] [--minutes=M] GOAL | design [--from=FILE] IDEA | status | pause | resume [--until-done] [--reconciled] [clarification] | stop (no budgets unless requested)',handler:async(args,c)=>{ctx=c;const [,cmd='',body='']=args.trim().match(/^(\S+)(?:\s+([\s\S]*))?$/)||[];let text=body;try{
   if(!owned){const saved=db.get();if(unsaved&&(saved?.rev||0)===(s?.rev||0)){if(!persist())return}else{s=saved;unsaved=false}}
-  if(cmd==='status'||!cmd)return show();if(s?.phase==='active'&&!owned)throw Error('Another Pi window owns this run.');
+  if(cmd==='status'||!cmd)return show(true);if(s?.phase==='active'&&!owned)throw Error('Another Pi window owns this run.');
   if(cmd==='pause'||cmd==='stop'){if(!s||!['active','paused'].includes(s.phase))throw Error('No controllable run.');return end(cmd==='stop'?'stopped':'paused',cmd==='stop'?'Stopped by user.':'Paused by user.',true)}
   if(!['start','design','resume'].includes(cmd))throw Error('Use /loop design, start, status, pause, resume or stop.');if(cmd==='resume'&&s?.phase==='paused'&&!c.isIdle()){
    const epoch=sessionEpoch,id=s.id,rev=s.rev;c.ui.notify('Resume requested; waiting for Pi to settle.', 'info');await c.waitForIdle();if(epoch!==sessionEpoch)return;const saved=db.get();if(owned||saved?.phase!=='paused'||saved.id!==id||saved.rev!==rev)throw Error('Run changed while waiting; check /loop status.');s=saved;
