@@ -29,6 +29,20 @@ For internet-only research with the Chrome DevTools MCP tools configured, use `/
 
 `/loop status` prints the loaded controller version. After updating, check that version before resuming; if `/reload` still shows the old version, exit Pi and reopen the session in the same workspace. Successful inspecting tools now print receipt IDs. During a final audit, finish shell work first, then inspect the artifacts and cite current receipts; failed commands cannot verify a result.
 
+### Design an idea without building it
+
+```text
+/loop design Make a tower defense game that's fun to watch the bot play.
+```
+
+Run this in the intended workspace. The **deliverable is the spec**, not code. Pi drafts `DESIGN.md`, then uses a separate, **read-only review iteration** to challenge it as if it were the implementer. A build-ready draft can pass at that point. Otherwise the reviewer identifies a concrete gap and quotes the relevant passage. The next iteration revises that gap; another read-only iteration decides whether it is actually resolved. A write acknowledgment, a stale read, a repeated revision, or simply adding more pages is not the completion gate.
+
+The spec separates requirements from assumptions, describes behavior, gives acceptance criteria for the *future implementation*, and states what's out of scope. Design review does not pretend the future product has been tested. The same agent does the review; whether the spec captures your intent is still a judgment, not a deterministic proof.
+
+To supply authoritative inputs, use `/loop design --from=GAME_SPEC.md Adapt this idea for two players`, or say `Follow GAME_SPEC.md ...` in the idea. Repeat `--from` or quote a filename with spaces. The controller requires fresh reads of the named sources during review. Existing output names are skipped (`DESIGN-2.md`, etc.); the model may read the named inputs and output, but may only edit its own spec. Shells, implementation files, browser actions and publishing tools are not available to design iterations. These are Pi tool gates, not an OS sandbox.
+
+`/loop status` shows the artifact, stage and latest gap. Pause, resume, clarification, optional budget flags, and crash checkpoints work like a normal loop. Nothing starts building automatically. After you approve the result, start a **new** goal, for example `/loop start Build the game described in DESIGN.md` (use the actual filename from status).
+
 ### Completion, blockers and recovery (1.2)
 
 - **Durable requirements.** Try `/loop start Verify GUIDE and that helper.mjs succeeds`. Status shows `read GUIDE` and `run helper.mjs` separately. A read cannot stand in for running the script. The controller recognizes a narrow set of explicit file instructions; the agent can also propose additive `{kind, path}` requirements. A later report cannot delete them. Reads and successful direct script invocations (`node`, `python`, `python3`, `sh`, `bash`, or `./script`; simple `&&` chains) supply subject-specific evidence. Existing quotes still matter. A zero exit code proves a successful invocation, not correct application behavior. UI appearance, API semantics and broad specifications still require appropriate behavioral checks; there is no universal intent parser.
@@ -44,4 +58,4 @@ Completion requires an agent report with a check matching successful inspection 
 
 ## Tests
 
-Run `npm test` for the core and controller regression tests. `python rpc-smoke.py success` exercises real Pi command dispatch and file tools against a deterministic localhost model; also available: `pause`, `stop`, `limit`, `stall`, `recover`, `drift`, `coverage`, `prerequisite`. Run `python evals/compare.py` in a full Git checkout for paired, scripted comparisons against 1.1.0 with independent artifact checks (requires baseline commit `18a942b`). These are controller tests, not estimates of real-model reliability. The fixture needs Pi on PATH; on Windows set `PI_TEST_CLI` to Pi's `dist/cli.js`. No paid provider required.
+Run `npm test` for the core and controller regression tests. `python rpc-smoke.py success` exercises real Pi command dispatch and file tools against a deterministic localhost model; also available: `pause`, `stop`, `limit`, `stall`, `recover`, `drift`, `coverage`, `prerequisite`, `design`, `design-recover`. Run `python evals/compare.py` in a full Git checkout for paired, scripted comparisons against 1.1.0 with independent artifact checks (requires baseline commit `18a942b`). These are controller tests, not estimates of real-model reliability. The fixture needs Pi on PATH; on Windows set `PI_TEST_CLI` to Pi's `dist/cli.js`. No paid provider required.
