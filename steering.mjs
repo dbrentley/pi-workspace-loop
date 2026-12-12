@@ -201,24 +201,26 @@ export function amendGoal(s, note, cwd = process.cwd()) {
   } else if (f.tasks.every((t) => t.state === 'verified')) f.stage = 'audit';
   return kind;
 }
-export function isolatedOnly(j) {
-  return (
-    !!j &&
-    !j.paths?.length &&
-    !j.review &&
-    !j.lostUncertain &&
-    !!j.operations?.length &&
-    j.operations.every((o) => o.tool === 'bash' && o.result === 'returned' && o.isolated === true)
-  );
-}
 export function retireIsolatedHold(s) {
   let q = s?.quarantine;
   const keep = [];
   let changed = false;
   while (q) {
     const { previous, ...hold } = q;
-    if (isolatedOnly(hold.journal)) {
-      (s.recoveryHistory ??= []).push(hold);
+    const j = hold.journal;
+    // A mixed pre-2.0 hold is not one indivisible action. Archive bounded
+    // results (including failed tests) as history, never as acceptance proof.
+    const bounded = (j?.operations || []).filter(
+      (o) =>
+        ['returned', 'error'].includes(o.result) &&
+        ((o.tool === 'bash' && o.isolated === true) || o.inspection === true),
+    );
+    if (bounded.length) {
+      const uncertain = j.operations.filter((o) => !bounded.includes(o));
+      (s.recoveryHistory ??= []).push({ ...hold, journal: { paths: [], operations: bounded } });
+      if (uncertain.length || j.paths?.length || j.review || j.lostUncertain || j.files?.length)
+        keep.push({ ...hold, journal: { ...j, operations: uncertain } });
+      record(s, 'bounded-history', { count: bounded.length });
       changed = true;
     } else keep.push(hold);
     q = previous;

@@ -1,13 +1,20 @@
 import { coreVersion, store, reserve, remaining, halt, status, pauseNotice, receipt } from './core.mjs';
 import { journal, localPath, missingRead, opaqueResult, reconcileRead, unresolved } from './verification.mjs';
 import { browser, webMode, recordPage } from './web.mjs';
-import { boardStatus, selectTask, markSource, refreshSources } from './workflow.mjs';
+import { boardStatus, scheduleTask, selectTask, markSource, refreshSources } from './workflow.mjs';
 import { browserCall, trackLocalPage } from './local-checks.mjs';
 import { projectLoopContext, contextBudget } from './context.mjs';
 import { steerKind } from './steering.mjs';
 import { resultsText, taskCard, nextLabel, goalCard } from './results.mjs';
-import { failureOf, operationGuard, prepareRecovery, recoverable } from './recovery.mjs';
-import { begin, continueRun, revise } from './commands.mjs';
+import {
+  failureOf,
+  operationGuard,
+  prepareRecovery,
+  recoverable,
+  bindLegacyGuards,
+  codeObservation,
+} from './recovery.mjs';
+import { begin, checkpointView, continueRun, revise } from './commands.mjs';
 import { iterationPrompt } from './prompts.mjs';
 import { policy } from './policy.mjs';
 import { repairable, settleTurn } from './settlement.mjs';
@@ -59,7 +66,7 @@ export function registerLoop(pi, openStore = store) {
           : '\nFull goal, task board and receipts: /loop status');
     } else message = detail();
     notify(
-      message + `\nWorkspace: ${ctx.cwd}\nController: 2.0.0; validator: ${coreVersion}`,
+      message + `\nWorkspace: ${ctx.cwd}\nController: 2.0.1; validator: ${coreVersion}`,
       s?.phase === 'paused' ? 'warning' : 'info',
     );
   }
@@ -130,8 +137,13 @@ export function registerLoop(pi, openStore = store) {
       if (s.phase !== 'active') return finishDispatch();
       const inspectFirst = !!s.needsInspection || unresolved(s);
       if (inspectFirst) s.keepOnResume = !!(!s.design && !webMode(s) && s.pendingEffects?.paths?.length);
-      if (s.workflow) selectTask(s.workflow);
+      if (s.workflow) {
+        if (inspectFirst) selectTask(s.workflow);
+        else scheduleTask(s);
+      }
+      if (s.phase !== 'active') return finishDispatch();
       turn = {
+        task: s.workflow?.active,
         version: s.goalVersion || 0,
         inspectFirst,
         initialPaths: s.pendingEffects?.paths?.length || 0,
@@ -173,7 +185,7 @@ export function registerLoop(pi, openStore = store) {
     localPages.clear();
     interactions.clear();
     db = openStore(c.cwd);
-    s = db.get();
+    s = checkpointView(db.get());
     if (s?.phase === 'active') {
       let alive = true;
       try {
@@ -273,7 +285,7 @@ export function registerLoop(pi, openStore = store) {
     turn.batchMayMutate = true;
     turn.possiblyChanged = true;
     turn.missing.clear();
-    const guard = operationGuard(e, ctx.cwd);
+    const guard = { ...operationGuard(e, ctx.cwd), task: turn.task };
     if (decision.wrapper) {
       turn.wrappers.set(e.toolCallId, {
         cmd: e.input.command,
@@ -339,9 +351,8 @@ export function registerLoop(pi, openStore = store) {
     }
     const sandbox = turn.wrappers.get(e.toolCallId),
       confined = !!sandbox && sandbox.wrapped === input?.command;
-    if (opaqueResult(s, e, confined) && !persist()) return;
     const p = localPath(input?.path, ctx.cwd);
-    const active = s.workflow?.tasks.find((t) => t.id === s.workflow.active && t.state === 'doing');
+    const active = s.workflow?.tasks.find((t) => t.id === turn.task);
     if (!e.isError && ['write', 'edit'].includes(name)) {
       if (active && p && turn.version === (s.goalVersion || 0))
         active.touched = [...new Set([...(active.touched || []), p])];
@@ -349,6 +360,7 @@ export function registerLoop(pi, openStore = store) {
       if (s.reconciled && p) delete s.reconciled['path:' + p];
       if (s.uncreated) s.uncreated = s.uncreated.filter((v) => v !== p);
     }
+    if (opaqueResult(s, e, confined) && !persist()) return;
     if (name === 'tool_search') {
       if (
         webMode(s) &&
@@ -383,8 +395,8 @@ export function registerLoop(pi, openStore = store) {
       file &&
       ['take_snapshot', 'list_console_messages', 'wait_for'].includes(local.op);
     const files = file ? [localPath(fileURLToPath(file), ctx.cwd)] : [];
+    const script = invocation(confined ? sandbox.cmd : input?.command, ctx.cwd);
     if (['bash', 'powershell'].includes(name) || page) {
-      const script = invocation(confined ? sandbox.cmd : input?.command, ctx.cwd);
       files.push(
         ...[
           ...(active?.inputs || []),
@@ -394,25 +406,31 @@ export function registerLoop(pi, openStore = store) {
         ].map((x) => localPath(x, ctx.cwd)),
       );
     }
+    const observation = codeObservation(e, pi.getAllTools());
     const meta = {
+      arguments: script?.args
+        .slice(1)
+        .map((x) => localPath(x, ctx.cwd))
+        .filter(Boolean),
       runs: confined ? sandbox.runs : undefined,
       url,
       page,
       interacted: interactions.has(page),
       files,
       observed:
-        name.startsWith('mcp__') &&
-        pi.getAllTools().some((t) => t.name === name && t.annotations?.readOnlyHint),
+        !!observation?.name ||
+        (name.startsWith('mcp__') &&
+          pi.getAllTools().some((t) => t.name === name && t.annotations?.readOnlyHint)),
     };
     const r = receipt(
-      localRead ? 'mcp__chrome__' + local.op : name,
+      localRead ? 'mcp__chrome__' + local.op : observation?.name || name,
       e,
       confined ? { ...input, command: sandbox.cmd } : input,
       ctx.cwd,
       meta,
     );
     if (!r) return;
-    if (localRead) r.name = 'codemode';
+    if (localRead || observation?.name) r.name = 'codemode';
     if (active && r.subject && r.fullRead)
       turn.inspectedFiles = [...new Set([...(turn.inspectedFiles || []), r.subject])].slice(-12);
     if (s.workflow) markSource(s, e, r, pages, ctx.cwd);
@@ -476,7 +494,7 @@ export function registerLoop(pi, openStore = store) {
           if (unsaved && (saved?.rev || 0) === (s?.rev || 0)) {
             if (!persist()) return;
           } else {
-            s = saved;
+            s = checkpointView(saved);
             unsaved = false;
           }
         }
@@ -517,8 +535,10 @@ export function registerLoop(pi, openStore = store) {
         if (!c.isIdle() || c.hasPendingMessages())
           throw Error('Pi still has pending work. Let it finish or clear the queue, then retry.');
         draining = false;
-        if (cmd === 'resume') s = continueRun(s, text, c.cwd);
-        else {
+        if (cmd === 'resume') {
+          s = continueRun(s, text, c.cwd);
+          bindLegacyGuards(s, c);
+        } else {
           if (s && ['active', 'paused'].includes(s.phase))
             throw Error('Stop or resume the existing run first.');
           s = begin(cmd, text, c.cwd, s?.rev || 0);

@@ -18,7 +18,7 @@ export function iterationPrompt(s, turn, cwd) {
       prompt +=
         '\nSource requirements: ' +
         JSON.stringify(s.workflow.sources.map((v) => [v.ref, v.summary])).slice(0, 6000);
-  } else if (s.workflow) prompt = flowPrompt(s, webMode(s) ? webPrompt(s) : '');
+  } else if (s.workflow) prompt = flowPrompt(s, webMode(s) ? webPrompt(s) : '', cwd);
   else prompt = webMode(s) ? webPrompt(s) : legacyPrompt(s);
   if (s.keptFiles?.length)
     prompt +=
@@ -43,7 +43,7 @@ export function iterationPrompt(s, turn, cwd) {
   }
   if (s.quarantine)
     prompt +=
-      '\nAn earlier action was set aside, not accepted as successful. Do not repeat it. Continue independent work with fresh evidence. Before edits read the affected passages. Before creating files confirm absence. Recent test logs (candidates only): ' +
+      '\nAn earlier action was set aside, not accepted as successful. Do not repeat it. Continue independent work with fresh evidence. For tool discovery use return await api("namespace"); for a read-only MCP observation use one literal return await tools.mcp__namespace__name({"key":"value"}); never arbitrary code. A tool restriction is not a request to stop the loop. Before edits read the affected passages. Before creating files confirm absence. Recent test logs (candidates only): ' +
       JSON.stringify(candidateLogs(cwd));
   if (s.reportRepair) {
     const valid = turn.seen.slice(-12).map((r) => {

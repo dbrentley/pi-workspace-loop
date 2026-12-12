@@ -83,6 +83,80 @@ export function parseReport(text) {
   return JSON.parse(prefix ? src.slice(prefix[0].length) : src);
 }
 
+// Code mode is a transport, not a permission. Only parse a single literal
+// discovery call or an exact, known read-only MCP call. Never execute its JS.
+export function codeObservation(e, tools = []) {
+  if (e.toolName !== 'codemode' || typeof e.input?.code !== 'string') return;
+  const code = e.input.code.trim();
+  if (
+    /^return\s+await\s+(?:api|describeNamespace|describeTool|searchTools)\(\s*(['"])[\w .:/-]+\1\s*\);?$/.test(
+      code,
+    )
+  )
+    return { discovery: true };
+  const m = /^return\s+await\s+tools\.(mcp__\w+)\((\{[\s\S]*\})\);?$/.exec(code);
+  if (!m) return;
+  const hint = tools.find((t) => t.name === m[1])?.annotations;
+  if (hint?.readOnlyHint !== true || hint.destructiveHint === true) return;
+  try {
+    const input = JSON.parse(m[2], (k, v) => {
+      if (['filePath', 'sourcePath', '__proto__', 'constructor', 'prototype'].includes(k)) throw Error();
+      return v;
+    });
+    return { name: m[1], input };
+  } catch {}
+}
+
+// Older journals contain hashed Pi call IDs but no operation identity. Bind
+// only unambiguous matches on this branch. Missing or conflicting history
+// leaves the old guard intact. Persist digests only, never session arguments.
+export function bindLegacyGuards(s, ctx) {
+  const wanted = new Map();
+  function collect(j) {
+    for (const op of j?.operations || []) {
+      if (op.fingerprint || op.isolated || !op.id || !Number.isInteger(op.iteration)) continue;
+      const key = `${op.iteration}:${op.tool}:${op.id}`;
+      wanted.set(key, { op, count: 0 });
+    }
+  }
+  collect(s.pendingEffects);
+  for (let q = s.quarantine; q; q = q.previous) collect(q.journal);
+  if (!wanted.size) return;
+  let branch;
+  try {
+    branch = ctx.sessionManager?.getBranch?.();
+  } catch {
+    return;
+  }
+  if (!Array.isArray(branch)) return;
+  let iteration;
+  for (const { message: m } of branch) {
+    if (m?.role === 'user') {
+      const text = typeof m.content === 'string' ? m.content : m.content?.[0]?.text;
+      const tag = /^\[pi-loop ([\w-]+) (\d+)\]/.exec(text);
+      iteration = tag?.[1] === s.id ? Number(tag[2]) : null;
+    } else if (iteration && m?.role === 'assistant' && Array.isArray(m.content)) {
+      for (const x of m.content) {
+        if (x.type !== 'toolCall' || typeof x.id !== 'string') continue;
+        const match = wanted.get(`${iteration}:${x.name}:${hash(x.id).slice(0, 16)}`);
+        if (match) {
+          match.count++;
+          match.input = x.arguments;
+        }
+      }
+    } else if (iteration && m?.role === 'toolResult' && typeof m.toolCallId === 'string') {
+      const match = wanted.get(`${iteration}:${m.toolName}:${hash(m.toolCallId).slice(0, 16)}`);
+      if (match) match.result = match.result || !match.count ? 'ambiguous' : m.isError ? 'error' : 'returned';
+    }
+  }
+  for (const { op, count, result, input } of wanted.values()) {
+    if (count !== 1 || !input || typeof input !== 'object' || result !== op.result) continue;
+    if (['bash', 'powershell'].includes(op.tool) && typeof input.command !== 'string') continue;
+    Object.assign(op, operationGuard({ toolName: op.tool, input }, ctx.cwd));
+    record(s, 'bound-guard', { id: op.id, target: op.fingerprint });
+  }
+}
+
 export function operationGuard(e, cwd) {
   const name = e.toolName,
     input = e.input || {};
@@ -94,10 +168,12 @@ export function operationGuard(e, cwd) {
     subjects: scripts.map((p) => hash(p)),
     ...(command ? { command } : {}),
     ...(target != null ? { resource: hash(String(target)) } : {}),
-    ...(name === 'bash' && searchOnly(input.command) ? { inspection: true } : {}),
+    ...((name === 'bash' && searchOnly(input.command)) || codeObservation(e)?.discovery
+      ? { inspection: true }
+      : {}),
   };
 }
-export function replayReason(s, e, cwd, isolated) {
+export function replayReason(s, e, cwd, isolated, observation = false) {
   const guard = operationGuard(e, cwd);
   const blocked =
     'This operation belongs to a previously recovered attempt. Inspect current state; do not repeat an unconfirmed action.';
@@ -120,16 +196,17 @@ export function replayReason(s, e, cwd, isolated) {
         op.subjects?.some((x) => guard.subjects.includes(x))
       )
         return blocked;
-      // Only restrict the same tool/target. Legacy calls without an identity
-      // retain a conservative fallback, but never lock out unrelated readers.
+      // An observation may bypass an unknown same-tool fallback, never an
+      // exact recorded replay. A tool's current annotations can change.
       if (
+        !observation &&
         op.tool === e.toolName &&
         (!op.fingerprint ||
           (!['bash', 'powershell'].includes(op.tool) && (!op.resource || op.resource === guard.resource)))
       )
         return blocked;
     }
-    if (journal?.lostUncertain && !['write', 'edit'].includes(e.toolName)) return blocked;
+    if (journal?.lostUncertain && !observation && !['write', 'edit'].includes(e.toolName)) return blocked;
   }
 }
 export function recoverable(s, ctx) {

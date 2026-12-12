@@ -69,6 +69,12 @@ export function settleTurn(s, turn, ctx) {
     return;
   }
   s.keepOnResume = false;
+  if (turn.task && turn.task !== s.workflow?.active) {
+    // A prerequisite changed mid-dispatch. Its work was journaled, but a stale
+    // acceptance report cannot advance the new board or count as a stall.
+    s.reportRepair = false;
+    return;
+  }
   const before = s.actions,
     active = s.workflow?.tasks.find((t) => t.id === s.workflow.active && t.state === 'doing');
   const r = reportFor(s, turn),

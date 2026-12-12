@@ -12,7 +12,7 @@ import { hash, record } from './ledger.mjs';
 import { proofOf, resolveChecks, verifyLegacy } from './evidence.mjs';
 export { hash, store } from './ledger.mjs';
 export { receipt, proofOf } from './evidence.mjs';
-export const coreVersion = '2.0.0';
+export const coreVersion = '2.0.1';
 const suspect =
   /(?:-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{8,}|\bBearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|:\/\/[^\s/]+:[^\s/]+@)/i;
 class ReportError extends Error {}
@@ -237,6 +237,12 @@ export function pauseNotice(s) {
       ...lines,
       ...(limit ? ['Budget: resuming with --until-done removes your time and iteration limits.'] : []),
     ].join('\n');
+  if (/^No runnable tasks:/.test(reason))
+    return card(
+      brief(reason.slice('No runnable tasks: '.length)),
+      'Resolve this dependency first. Then run: ' + resume,
+      'Other blockers and waiting tasks: /loop status',
+    );
   if (/^Provider /.test(reason))
     return card(brief(reason), 'After correcting the provider or model, run: ' + resume);
   if (/^Storage failure/.test(reason))

@@ -5,10 +5,10 @@ import { duplicate, localPath } from './verification.mjs';
 import { webMode, webAllowed } from './web.mjs';
 import { designGate } from './design.mjs';
 import { flowGate, inspectAllowed } from './workflow.mjs';
-import { isolateTest } from './heal.mjs';
+import { isolateTest, searchOnly } from './heal.mjs';
 import { invocation } from './execution.mjs';
 import { browserCall, localBrowserAllowed, newWorkspaceFile } from './local-checks.mjs';
-import { replayReason } from './recovery.mjs';
+import { codeObservation, replayReason } from './recovery.mjs';
 
 export const builtinRead = (name) => ['read', 'grep', 'ls', 'find'].includes(name);
 export function policy(s, e, ctx, turn, tools) {
@@ -24,7 +24,9 @@ export function policy(s, e, ctx, turn, tools) {
     ['take_snapshot', 'list_console_messages', 'wait_for'].includes(local.op);
   const browserRead =
     /^mcp__chrome(?:_devtools)?__(?:take_snapshot|list_console_messages)$/.test(name) && !input.filePath;
+  const wrappedRead = codeObservation(e, tools);
   const inspection =
+    !!wrappedRead ||
     builtinRead(name) ||
     (name.startsWith('mcp__') &&
       known?.readOnlyHint === true &&
@@ -99,8 +101,19 @@ export function policy(s, e, ctx, turn, tools) {
     return block('The operator canceled work on this target. Follow the effective request.');
   if (duplicate(s, name, input, cwd))
     return block('That exact change was already reconciled. Do not replay it. Inspect current state.');
-  const replay = replayReason(s, e, cwd, wrapper);
+  const replay = replayReason(s, e, cwd, wrapper, inspection || localRead || browserRead);
   if (replay) return block(replay);
+  if (
+    s.workflow?.tasks.find((t) => t.id === s.workflow.active)?.recheck &&
+    !inspection &&
+    !browsing &&
+    !wrapper &&
+    !(name === 'bash' && searchOnly(input.command)) &&
+    !localBrowserAllowed(local, localPages, cwd)
+  )
+    return block(
+      'Recheck existing work first. Inspect relevant files or run an isolated check. Report working with evidence and the unmet condition before implementing or running a normal test.',
+    );
   if (s.uncreated?.includes(p) && name === 'write' && !newWorkspaceFile(input.path, cwd))
     return block('A file now occupies this path. Read it before making a targeted edit.');
   if (

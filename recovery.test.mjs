@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { start, store } from './core.mjs';
+import { start, store, hash } from './core.mjs';
 import { selectTask, validateTasks } from './workflow.mjs';
 import { registerLoop } from './controller.mjs';
 
-function run(t) {
+function run(t, configure) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1800000000000 });
   const cwd = mkdtempSync(path.join(tmpdir(), 'loop-recover-')),
     open = () => store(cwd, path.join(cwd, 'state'));
@@ -33,6 +33,7 @@ function run(t) {
       },
     ]),
   };
+  configure?.(s, cwd);
   selectTask(s.workflow);
   db.put(s);
   let cmd,
@@ -143,6 +144,69 @@ test('01/05: a valid report cannot forget a failed operation; replay guarded acr
   assert.ok(!f.call('bash', { command: 'pwd' }).gate?.block);
   assert.ok(f.history().some((e) => e.kind === 'result' && e.data.result === 'error'));
 });
+test('a prerequisite edit cannot lose the dispatch owner of later intents or verify a stale turn', async (t) => {
+  const f = run(t, (s) => {
+    const first = s.workflow.tasks[0];
+    Object.assign(first, {
+      state: 'verified',
+      verifiedCriteria: [{ kind: 'file', path: 'app.txt' }],
+      proof: [{ tool: 'read', path: 'app.txt', versions: { 'app.txt': hash('July') } }],
+    });
+    s.workflow.tasks.push({ ...first, id: 'T2', dependsOn: ['T1'], state: 'todo', proof: [] });
+  });
+  await f.cmd('resume');
+  assert.match(f.enter(), /CURRENT TASK T2/);
+  for (const path of ['app.txt', 'notes.txt']) f.tool('write', { path, content: 'August' }, 'written');
+  const intents = f.history().filter((e) => e.kind === 'intent');
+  assert.deepEqual(
+    intents.map((e) => e.data.task),
+    ['T2', 'T2'],
+  );
+  assert.deepEqual(f.s.workflow.tasks[1].touched, ['app.txt', 'notes.txt']);
+  f.settle({ ...report, task: 'T2' });
+  assert.equal(f.s.stalls, 0);
+  assert.match(f.enter(), /CURRENT TASK T1/);
+});
+
+test('1.5 recovery shows no retired flag and moves past six returned shell calls without replay or completion', async (t) => {
+  const f = run(t, (s) => {
+    s.i = 6;
+    s.reason = 'Read-only recovery: no pending files.';
+    s.next = 'Unknown effects remain unacknowledged. Review before /loop resume --reconciled';
+    s.workflow.stage = 'audit';
+    Object.assign(s.workflow.tasks[0], {
+      state: 'verified',
+      acceptance: 'Opening app.html in a browser and clicking starts the game.',
+      proof: [{ tool: 'read', path: 'app.html', id: 'legacy' }],
+    });
+    s.pendingEffects = {
+      paths: [],
+      opaque: true,
+      operations: Array.from({ length: 6 }, (_, i) => ({
+        tool: 'bash',
+        iteration: 5,
+        id: 'old' + i,
+        result: 'returned',
+      })),
+    };
+  });
+  await f.cmd('status');
+  await f.cmd('results');
+  assert.doesNotMatch(f.notifications.join('\n'), /--reconciled/);
+  assert.match(f.s.next, /--reconciled/); // status was not a checkpoint edit
+  await f.cmd('resume');
+  assert.match(f.enter(), /READ-ONLY RECOVERY/);
+  f.settle('No pending file targets.');
+  assert.equal(f.s.phase, 'active');
+  assert.equal(f.s.pendingEffects, null);
+  let held = 0;
+  for (let q = f.s.quarantine; q; q = q.previous) held += q.journal.operations.length;
+  assert.equal(held, 6);
+  assert.match(f.enter(), /RECHECK T1/);
+  assert.ok(f.call('bash', { command: 'node change.js' }).gate?.block);
+  assert.ok(!f.history().some((v) => ['intent', 'verified', 'complete'].includes(v.kind)));
+});
+
 test('06: transport errors back off without work stalls, stop cancels the retry', async (t) => {
   const f = run(t);
   await f.cmd('resume');

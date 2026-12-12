@@ -6,6 +6,24 @@ import { amendGoal, retireIsolatedHold } from './steering.mjs';
 import { addRequirements, inferRequirements, localPath, unresolved } from './verification.mjs';
 import { current, refreshEvidence } from './evidence.mjs';
 import { record } from './ledger.mjs';
+import { blockedRoots, rootMessage } from './scheduling.mjs';
+
+// Upgrade controller-generated instructions in memory, including on status-only
+// loads. Do not rewrite goals, history or checkpoint storage on inspection.
+export function checkpointView(s) {
+  if (!s) return s;
+  for (const field of ['reason', 'next'])
+    if (/--reconciled\b/.test(s[field]))
+      s[field] = 'Interrupted work needs inspection. Use /loop resume; uncertain actions remain guarded.';
+  if (s.workflow?.stage === 'execute' && /^No runnable tasks:/.test(s.reason)) {
+    const root = blockedRoots(s.workflow)[0];
+    if (root) {
+      s.next = rootMessage(root);
+      s.reason = 'No runnable tasks: ' + s.next;
+    }
+  }
+  return s;
+}
 
 export function begin(cmd, text, cwd, rev) {
   let n = null,
@@ -68,7 +86,7 @@ export function revise(state, text, cwd, retryBlocked = false) {
 }
 export function continueRun(state, text, cwd) {
   if (!state) throw Error('Nothing to resume');
-  let s = structuredClone(state);
+  let s = checkpointView(structuredClone(state));
   const uncap = /^--until-done(?:\s|$)/.test(text);
   if (uncap) text = text.slice(12).trimStart();
   if (text.startsWith('--')) throw Error('Use /loop resume with no recovery flag.');

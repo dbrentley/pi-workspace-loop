@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { current } from './evidence.mjs';
+import { nextTask, blockedRoots, rootMessage } from './scheduling.mjs';
 const line = (s) =>
   String(s || '')
     .replace(/[\x00-\x1f\x7f]/g, ' ')
@@ -34,25 +35,26 @@ export function proofCard(title, summary, proof, cwd) {
     .join('\n');
 }
 export function taskCard(t, cwd) {
-  return proofCard(
-    'Verified ' + t.id + ' — ' + line(t.outcome),
-    t.summary || t.proof?.[0]?.note,
-    t.proof,
-    cwd,
+  const changed = [
+    ...new Set(
+      (t.proof || [])
+        .filter((p) => p.citation && !current({ versions: { [p.path]: p.citation } }, cwd))
+        .map((p) => p.path),
+    ),
+  ];
+  return (
+    proofCard('Verified ' + t.id + ' — ' + line(t.outcome), t.summary || t.proof?.[0]?.note, t.proof, cwd) +
+    (changed.length ? '\nChanged citations — recheck at final audit: ' + changed.join(', ') : '')
   );
 }
 export function nextLabel(s) {
   const f = s.workflow;
   if (s.phase === 'complete') return 'None — goal complete.';
   if (f?.stage === 'audit') return 'Final audit against the original request.';
-  const t =
-    f?.tasks.find((t) => t.state === 'doing') ||
-    f?.tasks.find(
-      (t) =>
-        t.state === 'todo' &&
-        t.dependsOn.every((id) => f.tasks.some((v) => v.id === id && v.state === 'verified')),
-    );
-  return t ? t.id + ' — ' + line(t.outcome) : line(s.next);
+  const t = f && nextTask(f);
+  if (t) return t.id + (t.recheck ? ' — Recheck: ' : ' — ') + line(t.outcome);
+  const root = f?.stage === 'execute' && blockedRoots(f)[0];
+  return line(root ? rootMessage(root) : s.next);
 }
 export function goalCard(s, cwd) {
   const tasks = (s.workflow?.tasks || []).filter((t) => t.state === 'verified');
