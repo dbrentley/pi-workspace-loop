@@ -3,6 +3,7 @@ import { healingDecision, callFingerprint, searchOnly } from './heal.mjs';
 import { record } from './ledger.mjs';
 import { unresolved } from './verification.mjs';
 import { executions } from './execution.mjs';
+import { bindHistory } from './session-history.mjs';
 
 export function failureOf(msg) {
   const error = msg?.errorMessage || '';
@@ -113,54 +114,8 @@ export function codeObservation(e, tools = []) {
   } catch {}
 }
 
-// Older journals contain hashed Pi call IDs but no operation identity. Bind
-// only unambiguous matches on this branch. Missing or conflicting history
-// leaves the old guard intact. Persist digests only, never session arguments.
 export function bindLegacyGuards(s, ctx) {
-  const wanted = new Map();
-  function collect(j) {
-    for (const op of j?.operations || []) {
-      if (op.fingerprint || op.isolated || !op.id || !Number.isInteger(op.iteration)) continue;
-      const key = `${op.iteration}:${op.tool}:${op.id}`;
-      wanted.set(key, { op, count: 0 });
-    }
-  }
-  collect(s.pendingEffects);
-  for (let q = s.quarantine; q; q = q.previous) collect(q.journal);
-  if (!wanted.size) return;
-  let branch;
-  try {
-    branch = ctx.sessionManager?.getBranch?.();
-  } catch {
-    return;
-  }
-  if (!Array.isArray(branch)) return;
-  let iteration;
-  for (const { message: m } of branch) {
-    if (m?.role === 'user') {
-      const text = typeof m.content === 'string' ? m.content : m.content?.[0]?.text;
-      const tag = /^\[pi-loop ([\w-]+) (\d+)\]/.exec(text);
-      iteration = tag?.[1] === s.id ? Number(tag[2]) : null;
-    } else if (iteration && m?.role === 'assistant' && Array.isArray(m.content)) {
-      for (const x of m.content) {
-        if (x.type !== 'toolCall' || typeof x.id !== 'string') continue;
-        const match = wanted.get(`${iteration}:${x.name}:${hash(x.id).slice(0, 16)}`);
-        if (match) {
-          match.count++;
-          match.input = x.arguments;
-        }
-      }
-    } else if (iteration && m?.role === 'toolResult' && typeof m.toolCallId === 'string') {
-      const match = wanted.get(`${iteration}:${m.toolName}:${hash(m.toolCallId).slice(0, 16)}`);
-      if (match) match.result = match.result || !match.count ? 'ambiguous' : m.isError ? 'error' : 'returned';
-    }
-  }
-  for (const { op, count, result, input } of wanted.values()) {
-    if (count !== 1 || !input || typeof input !== 'object' || result !== op.result) continue;
-    if (['bash', 'powershell'].includes(op.tool) && typeof input.command !== 'string') continue;
-    Object.assign(op, operationGuard({ toolName: op.tool, input }, ctx.cwd));
-    record(s, 'bound-guard', { id: op.id, target: op.fingerprint });
-  }
+  bindHistory(s, ctx, operationGuard);
 }
 
 export function operationGuard(e, cwd) {
@@ -186,6 +141,8 @@ export function replayReason(s, e, cwd, isolated, observation = false) {
   if (s.doNotReplay?.includes(guard.fingerprint)) return blocked;
   if (isolated || guard.inspection || ['read', 'ls', 'find', 'grep', 'tool_search'].includes(e.toolName))
     return;
+  const unknown =
+    'An older action lacks a reliable identity. Use built-in read, grep, find, ls or an isolated workspace test. A blocked method is not a blocked task.';
   const journals = [];
   if (s.pendingEffects?.opaque)
     journals.push({
@@ -210,13 +167,24 @@ export function replayReason(s, e, cwd, isolated, observation = false) {
         (!op.fingerprint ||
           (!['bash', 'powershell'].includes(op.tool) && (!op.resource || op.resource === guard.resource)))
       )
-        return blocked;
+        return op.fingerprint ? blocked : unknown;
     }
-    if (journal?.lostUncertain && !observation && !['write', 'edit'].includes(e.toolName)) return blocked;
+    if (journal?.lostUncertain && !observation && !['write', 'edit'].includes(e.toolName)) return unknown;
   }
 }
 export function recoverable(s, ctx) {
-  if (!s?.pendingEffects?.opaque || s.design) return null;
+  const j = s?.pendingEffects;
+  if (!j?.opaque || s.design) return null;
+  // The confined result was observed by this controller. It is durable even
+  // after rotation or shutdown; don't reconstruct it from a transcript. Never
+  // combine this fast path with a pending, opaque or unconfined operation.
+  if (
+    !j.lostUncertain &&
+    j.operations?.every((o) => o.tool === 'bash' && o.isolated && ['returned', 'error'].includes(o.result)) &&
+    j.operations.some((o) => o.result === 'error')
+  ) {
+    return { findings: ['isolated offline test failed'], guard: [], files: [] };
+  }
   try {
     const guard = new Set(),
       files = new Set();
@@ -255,10 +223,12 @@ export function settleOperations(s) {
     j.paths = j.paths.filter((p) => j.files.some((o) => o.path === p && o.result !== 'returned'));
   if (!unresolved(s)) s.pendingEffects = null;
 }
-export function prepareRecovery(s, ctx) {
+export function prepareRecovery(s, ctx, diagnostic) {
   const decision = recoverable(s, ctx);
   if (!decision) return;
   const { guard, files, findings } = decision;
+  if (diagnostic && findings.length === 1 && findings[0] === 'isolated offline test failed')
+    findings[0] += ': ' + diagnostic;
   s.doNotReplay = [...new Set([...(s.doNotReplay || []), ...guard])];
   const key = hash(JSON.stringify([s.workflow?.active, findings]));
   s.healAttempts = s.healKey === key ? (s.healAttempts || 0) + 1 : 1;

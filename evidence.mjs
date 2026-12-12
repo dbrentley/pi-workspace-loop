@@ -58,6 +58,9 @@ export function covers(reads, subject, cwd) {
   }
   return lines.length > 0 && covered.size === lines.length;
 }
+export function invocationId(name, input, url = '', runs = []) {
+  return hash(JSON.stringify([name, input, url, runs]));
+}
 export function receipt(name, result, input = {}, cwd = process.cwd(), meta = {}) {
   if (
     (!/^(read|grep|ls|find|bash|powershell|mcp__chrome(?:_devtools)?__(?:take_snapshot|list_console_messages|wait_for)|mcp__.*(?:search|fetch|read|list|get).*)$/.test(
@@ -94,7 +97,7 @@ export function receipt(name, result, input = {}, cwd = process.cwd(), meta = {}
       .map((x) => x.text)
       .join('\n') || label;
   if (!body) return null;
-  const invocation = hash(JSON.stringify([name, input, meta.url || '', runs]));
+  const invocation = invocationId(name, input, meta.url || '', runs);
   const digest = hash(JSON.stringify([invocation, body, captured])).slice(0, 16);
   const fullRead =
     name === 'read' &&
@@ -146,16 +149,15 @@ export function proofOf(r, note, criterion) {
     ...(r.page ? { page: r.page } : {}),
   };
 }
-export function resolveChecks(checks, receipts, cwd) {
+export function resolveChecks(checks, receipts, cwd, native = false) {
   if (!Array.isArray(checks)) throw Error('checks must be an array');
   return checks.map((c, i) => {
     const hits = receipts.filter(
       (v) =>
         v.name === c?.tool &&
         (!c.id || c.id === v.digest) &&
-        typeof c.match === 'string' &&
-        c.match.trim().length >= 3 &&
-        v.body.includes(c.match) &&
+        ((native && c.id === v.digest && c.match === undefined) ||
+          (typeof c.match === 'string' && c.match.trim().length >= 3 && v.body.includes(c.match))) &&
         current(v, cwd),
     );
     if (!hits.length)

@@ -105,6 +105,7 @@ export function amendGoal(s, note, cwd = process.cwd()) {
     s.effectiveClauses = before;
     return kind;
   }
+  if (f?.brief) delete f.brief; // A plan is advice, never an instruction to undo a revision.
   const parts = clauses(note),
     negatives = parts.filter((v) => negative.test(v));
   const banned = new Set(negatives.flatMap((v) => files(v, cwd)));

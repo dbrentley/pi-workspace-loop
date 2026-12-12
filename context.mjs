@@ -37,10 +37,38 @@ function shorten(m, n) {
     content: [{ type: 'text', text: content }],
   };
 }
+// Compact earlier copies only. The latest observation, receipt, assistant/
+// result pairing and the persisted Pi transcript are all left intact.
+function compactReads(messages) {
+  const seen = new Set();
+  return messages
+    .toReversed()
+    .map((m) => {
+      if (
+        m.role !== 'toolResult' ||
+        m.toolName !== 'read' ||
+        m.isError ||
+        m.content?.some?.((x) => x.type !== 'text')
+      )
+        return m;
+      const body = typeof m.content === 'string' ? m.content : m.content?.map((x) => x.text).join('\n');
+      if (!body || body.length < 480) return m;
+      const id = /\[Loop receipt (\w+) from read\.[^\n]*\]$/.exec(body)?.[1];
+      if (!id) return m;
+      if (seen.has(body))
+        return {
+          ...m,
+          content: [{ type: 'text', text: `[Identical read ${id} repeated below. Use the latest copy.]` }],
+        };
+      seen.add(body);
+      return m;
+    })
+    .reverse();
+}
 function bounded(messages, budget) {
   // Keep or drop a complete assistant/tool batch. Never leave an orphan result.
   const groups = [];
-  for (const m of messages) {
+  for (const m of compactReads(messages)) {
     if (m.role === 'toolResult' && groups.at(-1)?.[0].role === 'assistant') groups.at(-1).push(m);
     else groups.push([m]);
   }
@@ -64,18 +92,17 @@ function bounded(messages, budget) {
   }
   return keep.reverse().flat();
 }
-export function projectLoopContext(messages, s, current = null, budget = 120000, offline = offlineTask(s)) {
+export function projectLoopContext(messages, s, current = null, budget = 120000, workOrder = offlineTask(s)) {
   if (!s) return;
-  // A resumed offline dispatch is self-contained. A pre-resume takeover is
-  // not another outstanding instruction. Keep all current steering and do
-  // not modify the original transcript or the ordinary takeover projection.
+  // The dispatched work order contains all accepted steering. Preserve new
+  // steering within it, but not an earlier conversation or another objective.
   const start =
-    current && offline
+    current && workOrder
       ? messages.findLastIndex((m) => m.role === 'user' && text(m)?.startsWith(current))
       : -1;
   if (start >= 0) {
     messages = messages.slice(start);
-    budget = Math.min(budget, 56000);
+    budget = Math.min(budget, 48000);
   }
   let hide = false,
     changed = start > 0,

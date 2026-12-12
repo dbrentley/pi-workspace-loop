@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -37,7 +38,8 @@ class Model(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        msgs = json.loads(self.rfile.read(int(self.headers['Content-Length'])))['messages']
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        msgs = request['messages']
         server = self.server
         s, history = state(server.root)
         i, stage = s['i'], s['workflow']['stage']
@@ -52,7 +54,36 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"error":{"message":"Service unavailable"}}')
             return
-        if stage == 'intake':
+        if case == 'native':
+            # Exercise the actual Pi tool registry, validator and early termination,
+            # not the text-report compatibility path. A failed proposal must not
+            # dispatch a new iteration or require another workspace operation.
+            offered = {t['function']['name'] for t in request.get('tools', [])}
+            cp = 'loop_checkpoint'
+            server.native &= cp in offered and cp in str(msgs)
+            read = ('read', {'path': 'calendar.txt'})
+            source = ('read', {'path': 'RULES.md'})
+            if stage == 'intake':
+                steps = [source, (cp, dict(result='specified', summary='Given calendar rules',
+                         brief=dict(risk='Wrong month', mustNotBreak='Keep the rules file', assumptions=[]),
+                         sources=[dict(id='S1', summary=RULE, match=RULE)], tasks=[dict(TASK, offline=True)]))]
+            elif stage == 'execute':
+                denied = ('bash', {'command': 'curl --version'})
+                if count in (2, 4) and 'is offline' in str(msgs[-1]):
+                    server.denied += 1
+                if count == 5:
+                    server.repaired = 'Not accepted:' in str(msgs[-1]) and not any(k == 'verified' for k, _ in history)
+                steps = [('write', dict(path='calendar.txt', content='July')), denied, read, denied,
+                         (cp, dict(result='verified', summary='Unobserved', evidence=['invented'])),
+                         (cp, dict(result='verified', summary='Observed July in calendar.txt',
+                                   decision=dict(kind='assumption', description='Plain text is sufficient.')))]
+            else:
+                receipts = re.findall(r'Loop receipt (\w+)', str(msgs))
+                steps = [source, read, (cp, dict(result='complete', summary='Inspected rules and calendar',
+                                                 evidence=receipts[-1:]))]
+            step = steps[count] if count < len(steps) else 'Unexpected additional call'
+            server.trace.append((stage, count, str(msgs[-1].get('content'))[-220:]))
+        elif stage == 'intake':
             task = dict(TASK, acceptance='Open calendar.txt offline and find July.') if case in ('redirect', 'detour') else TASK
             step = (dict(route='specified', reason='Defined output', tasks=[task],
                          sources=[dict(id='S1', summary=RULE, match=RULE)]) if count else ('read', {'path': 'RULES.md'}))
@@ -86,7 +117,6 @@ class Model(http.server.BaseHTTPRequestHandler):
                 step = [('read', {'path': 'RULES.md'}), ('read', {'path': 'calendar.txt'}),
                         dict(state='done', action='Checked saved value', checks=[dict(tool='read', match='July', note='Read calendar')])][min(count, 2)]
                 if isinstance(step, dict):
-                    import re
                     step['checks'][0]['id'] = re.search(r'Loop receipt (\w+)', str(msgs[-1]))[1]
         elif case in ('partial', 'mandatory') and i == 2:
             step = [('bash', {'command': 'node check.cjs'}), ('read', {'path': 'notes.txt'}),
@@ -125,6 +155,7 @@ def run(case):
         root = server.root = Path(tmp)
         server.case, server.counts = case, {}
         server.leak = server.stale = server.sent_tail = False
+        server.native, server.repaired, server.trace, server.denied = True, False, [], 0
         project, cfg = root / 'workspace', root / 'agent'
         project.mkdir()
         cfg.mkdir()
@@ -139,7 +170,7 @@ def run(case):
         cli = ['node', os.environ['PI_TEST_CLI']] if 'PI_TEST_CLI' in os.environ else ['pi']
         command = cli + ['--agent-dir', str(cfg), '--offline', '--no-mcp', '--no-skills', '--no-context-files',
                          '--no-session', '--mode', 'rpc', '--provider', 'fixture', '--model', 'fixture',
-                         '--tools', 'read,bash,write', '-e', str(EXTENSION)]
+                         *([] if case == 'native' else ['--tools', 'read,bash,write']), '-e', str(EXTENSION)]
         env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PI_SKIP_VERSION_CHECK='1')
         with subprocess.Popen(command, cwd=project, env=env, text=True, encoding='utf-8',
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as pi:
@@ -165,7 +196,14 @@ def run(case):
                     raise RuntimeError('No terminal status')
                 s, log = state(root)
                 calendar = project / 'calendar.txt'
-                if case == 'steer':
+                if case == 'native':
+                    assert server.native and server.repaired, (msg, server.trace)
+                    assert s['phase'] == 'complete' and calendar.read_text() == 'July', (msg, server.trace)
+                    assert server.counts == {1: 2, 2: 6, 3: 3} and server.denied == 2, server.trace
+                    assert sum(k == 'intent' for k, _ in log) == sum(k == 'verified' for k, _ in log) == 1
+                    assert s['decisions'][0]['kind'] == 'assumption' and s['workflow']['brief']['risk'] == 'Wrong month'
+                    assert 'invented' not in json.dumps(s) and 'Unobserved' not in json.dumps(s)
+                elif case == 'steer':
                     assert not calendar.exists() and not server.stale and not server.leak and server.sent_tail
                     assert s['goalVersion'] == 1 and s['phase'] == 'complete', (msg, s['next'])
                 elif case in ('transport', 'redirect'):
@@ -198,5 +236,5 @@ def run(case):
 
 
 if __name__ == '__main__':
-    for name in ['steer', 'absent', 'partial', 'mandatory', 'transport', 'redirect', 'detour']:
+    for name in ['native', 'steer', 'absent', 'partial', 'mandatory', 'transport', 'redirect', 'detour']:
         run(name)

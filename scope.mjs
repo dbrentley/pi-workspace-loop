@@ -5,6 +5,7 @@ export function offlineTask(s) {
   if (s?.design || s?.webOnly || f?.stage !== 'execute') return;
   const t = f.tasks.find((x) => x.id === f.active && x.state === 'doing');
   if (!t) return;
+  if (t.offline === true) return t;
   const check = t.acceptance || '';
   if (
     !/\boffline\b|\b(?:deterministic|mocked|simulated) (?:\w+ )?fixture\b|\bsimulated[- ]clock soak\b/i.test(
@@ -37,7 +38,11 @@ export function taskGoal(s, t) {
       .filter((v) => v !== t && v.operatorRevision)
       .flatMap((v) => [...clauses(v.outcome), ...clauses(s.goalAmendments?.[v.operatorRevision - 1])]),
   );
-  const current = s.effectiveClauses || [s.originalGoal || s.goal];
+  const current = s.effectiveClauses || [
+    s.originalGoal || s.goal,
+    ...(s.goalAmendments || []),
+    ...(s.clarifications || []),
+  ];
   for (const note of (s.priorGoalNotes || []).flatMap(clauses)) assigned.add(note);
   // Old snapshots embedded earlier chat and amendments verbatim in s.goal.
   // Do not promote earlier conversation into new imperatives on each turn.

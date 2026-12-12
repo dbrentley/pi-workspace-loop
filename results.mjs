@@ -8,6 +8,16 @@ const line = (s) =>
     .replace(/[\x00-\x1f\x7f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+export function usageLine(usage) {
+  if (!usage) return '';
+  const format = (n) => n.toLocaleString('en-US');
+  const total =
+    usage.totalTokens ||
+    (usage.input || 0) + (usage.output || 0) + (usage.cacheRead || 0) + (usage.cacheWrite || 0);
+  return total
+    ? `${format(total)} tokens reported by Pi${usage.cacheRead ? ` (${format(usage.cacheRead)} cached input)` : ''}`
+    : '';
+}
 function link(p, cwd) {
   if (p.path && !path.isAbsolute(p.path)) {
     const resolved = path.resolve(cwd, p.path),
@@ -44,7 +54,8 @@ export function taskCard(t, cwd) {
   ];
   return (
     proofCard('Verified ' + t.id + ' — ' + line(t.outcome), t.summary || t.proof?.[0]?.note, t.proof, cwd) +
-    (changed.length ? '\nChanged citations — recheck at final audit: ' + changed.join(', ') : '')
+    (changed.length ? '\nChanged citations — recheck at final audit: ' + changed.join(', ') : '') +
+    (t.usage ? '\n' + usageLine(t.usage) : '')
   );
 }
 export function nextLabel(s) {
@@ -56,12 +67,23 @@ export function nextLabel(s) {
   const root = f?.stage === 'execute' && blockedRoots(f)[0];
   return line(root ? rootMessage(root) : s.next);
 }
+function historical(s, cwd) {
+  return [...(s.finalResult?.proof || []), ...(s.workflow?.tasks || []).flatMap((t) => t.proof || [])].some(
+    (p) => !current(p, cwd),
+  );
+}
 export function goalCard(s, cwd) {
   const tasks = (s.workflow?.tasks || []).filter((t) => t.state === 'verified');
   const proof = [...(s.finalResult?.proof || s.evidence || []), ...tasks.flatMap((t) => t.proof || [])];
   return (
-    proofCard('complete: ' + line(s.goal), s.finalResult?.summary || s.actions.at(-1), proof, cwd) +
-    (tasks.length ? '\nVerified tasks: ' + tasks.length : '')
+    proofCard(
+      (historical(s, cwd) ? 'Historical completion — evidence changed: ' : 'complete: ') + line(s.goal),
+      s.finalResult?.summary || s.actions.at(-1),
+      proof,
+      cwd,
+    ) +
+    (tasks.length ? '\nVerified tasks: ' + tasks.length : '') +
+    (s.usage ? '\nRun: ' + usageLine(s.usage) : '')
   );
 }
 export function resultsText(s, cwd) {
@@ -90,7 +112,16 @@ export function resultsText(s, cwd) {
   for (const t of f?.tasks || [])
     if (t.state !== 'verified' && t.previous)
       prior.add(proofCard('Historical — recheck ' + t.id, t.previous.summary, t.previous.proof, cwd));
-  const title = s.phase === 'complete' ? 'complete: ' + line(s.goal) : 'Results so far — ' + s.phase;
+  const title =
+    s.phase === 'complete'
+      ? (historical(s, cwd) ? 'Historical completion — evidence changed: ' : 'complete: ') + line(s.goal)
+      : 'Results so far — ' + s.phase;
+  const unfinished = (f?.tasks || [])
+    .filter((t) => t.state !== 'verified' && t.usage)
+    .map((t) => `${t.id} (${t.state}): ${usageLine(t.usage)}`);
+  const decisions = (s.decisions || [])
+    .slice(-8)
+    .map((d) => `${d.task} · revision ${d.revision} · ${d.kind}: ${line(d.description)}`);
   const final =
     s.phase === 'complete'
       ? proofCard(
@@ -104,6 +135,9 @@ export function resultsText(s, cwd) {
     title,
     final,
     ...cards,
+    unfinished.join('\n'),
+    usageLine(s.usage) && 'Run: ' + usageLine(s.usage),
+    decisions.length ? 'Decisions (not evidence):\n' + decisions.join('\n') : '',
     ...prior,
     ...(!final && !cards.length && !prior.size ? ['No task has passed its acceptance check yet.'] : []),
     s.quarantine ? 'Unconfirmed actions set aside (not counted as proof). See /loop history.' : '',

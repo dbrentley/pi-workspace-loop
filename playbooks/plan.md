@@ -1,0 +1,1 @@
+PLAN ONLY. Read the reviewed design, if present. Identify the smallest useful outcomes: one task for a small goal. Address high-risk uncertainty early. Each task maps to a user requirement and an observable acceptance condition. Separate actual prerequisites from convenient ordering. Preserve mandatory checks; omit optional extras. Do not implement yet.

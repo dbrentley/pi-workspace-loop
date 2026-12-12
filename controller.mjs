@@ -1,4 +1,14 @@
-import { coreVersion, store, reserve, remaining, halt, status, pauseNotice, receipt } from './core.mjs';
+import {
+  coreVersion,
+  store,
+  reserve,
+  remaining,
+  halt,
+  status,
+  pauseNotice,
+  receipt,
+  clean,
+} from './core.mjs';
 import { journal, localPath, missingRead, opaqueResult, reconcileRead, unresolved } from './verification.mjs';
 import { browser, webMode, recordPage } from './web.mjs';
 import { boardStatus, scheduleTask, selectTask, markSource, refreshSources } from './workflow.mjs';
@@ -6,7 +16,7 @@ import { browserCall, trackLocalPage } from './local-checks.mjs';
 import { projectLoopContext, contextBudget } from './context.mjs';
 import { offlineTask } from './scope.mjs';
 import { steerKind } from './steering.mjs';
-import { resultsText, taskCard, nextLabel, goalCard } from './results.mjs';
+import { resultsText, taskCard, nextLabel, goalCard, usageLine } from './results.mjs';
 import {
   failureOf,
   operationGuard,
@@ -18,12 +28,24 @@ import {
 import { begin, checkpointView, continueRun, revise } from './commands.mjs';
 import { iterationPrompt } from './prompts.mjs';
 import { policy } from './policy.mjs';
-import { repairable, settleTurn } from './settlement.mjs';
+import { settleTurn } from './settlement.mjs';
 import { refreshEvidence } from './evidence.mjs';
 import { invocation } from './execution.mjs';
 import { record } from './ledger.mjs';
+import { checkpointName, checkpointTool } from './checkpoint.mjs';
+import {
+  denyRoute,
+  noteObservation,
+  noteUsage,
+  saveHandoff,
+  handoffReceipts,
+  retained,
+  repeatedRead,
+} from './supervisor.mjs';
 import { fileURLToPath } from 'node:url';
 export { parseReport } from './recovery.mjs';
+// Keep independent labels: Pi reloads can retain an older imported validator.
+const controllerVersion = '3.0.0';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -37,14 +59,34 @@ export function registerLoop(pi, openStore = store) {
     unsaved = false,
     draining = false,
     epoch = 0;
-  let turn,
-    cache = [];
+  let turn, cache, diagnostic;
   const pages = new Map(),
     localPages = new Map(),
     interactions = new Set();
+  pi.registerTool?.(checkpointTool(() => ({ s, turn, ctx })));
+  // Activate only our own reporting tool. Pi still enforces its tool allowlist.
+  let activated = false;
+  function reporting(enabled) {
+    if (!pi.registerTool || !pi.getActiveTools || !pi.setActiveTools) return false;
+    const names = pi.getActiveTools();
+    if (!enabled) {
+      if (activated && names.includes(checkpointName))
+        pi.setActiveTools(names.filter((n) => n !== checkpointName));
+      activated = false;
+      return false;
+    }
+    if (names.includes(checkpointName)) return true;
+    if (!pi.getAllTools().some((t) => t.name === checkpointName)) return false;
+    pi.setActiveTools([...names, checkpointName]);
+    activated = pi.getActiveTools().includes(checkpointName);
+    return activated;
+  }
   const notify = (text, level = 'info') => ctx.ui.notify(text, level);
   function show(full = false) {
-    const detail = () => status(s) + (s?.workflow ? '\n' + boardStatus(s.workflow) : '');
+    const detail = () =>
+      [status(s), s?.workflow && boardStatus(s.workflow), s?.usage && 'Run: ' + usageLine(s.usage)]
+        .filter(Boolean)
+        .join('\n');
     let message;
     if (s?.phase === 'complete')
       message =
@@ -67,7 +109,7 @@ export function registerLoop(pi, openStore = store) {
           : '\nFull goal, task board and receipts: /loop status');
     } else message = detail();
     notify(
-      message + `\nWorkspace: ${ctx.cwd}\nController: 2.0.2; validator: ${coreVersion}`,
+      message + `\nWorkspace: ${ctx.cwd}\nController: ${controllerVersion}; validator: ${coreVersion}`,
       s?.phase === 'paused' ? 'warning' : 'info',
     );
   }
@@ -78,7 +120,9 @@ export function registerLoop(pi, openStore = store) {
     inRun = false;
     owned = false;
     turn = null;
-    cache = [];
+    cache = undefined;
+    diagnostic = undefined;
+    reporting(false);
   }
   function interrupt() {
     if (inRun || expected) {
@@ -104,6 +148,7 @@ export function registerLoop(pi, openStore = store) {
     }
   }
   function end(phase, why, abort = false) {
+    if (turn) saveHandoff(s, turn);
     if (abort) interrupt();
     cancel();
     delete s.retry;
@@ -134,7 +179,8 @@ export function registerLoop(pi, openStore = store) {
     try {
       refreshSources(s, ctx.cwd);
       refreshEvidence(s, ctx.cwd);
-      if (s.needsInspection && s.pendingEffects?.opaque && !webMode(s)) prepareRecovery(s, ctx);
+      if (s.needsInspection && s.pendingEffects?.opaque && !webMode(s)) prepareRecovery(s, ctx, diagnostic);
+      diagnostic = undefined;
       if (s.phase !== 'active') return finishDispatch();
       const inspectFirst = !!s.needsInspection || unresolved(s);
       if (inspectFirst) s.keepOnResume = !!(!s.design && !webMode(s) && s.pendingEffects?.paths?.length);
@@ -146,11 +192,19 @@ export function registerLoop(pi, openStore = store) {
       turn = {
         task: s.workflow?.active,
         offline: offlineTask(s),
+        native: reporting(
+          !!s.workflow &&
+            !s.design &&
+            !webMode(s) &&
+            !s.pendingEffects?.opaque &&
+            !s.baselineTurn &&
+            !s.keepOnResume,
+        ),
         version: s.goalVersion || 0,
         inspectFirst,
         initialPaths: s.pendingEffects?.paths?.length || 0,
         investigating: !!(inspectFirst && s.pendingEffects?.opaque && !s.design && !webMode(s)),
-        seen: s.reportRepair ? repairable(cache, ctx.cwd) : [],
+        seen: retained(s, cache, ctx.cwd),
         missing: new Set(),
         wrappers: new Map(),
         batchCalls: 0,
@@ -160,7 +214,7 @@ export function registerLoop(pi, openStore = store) {
         last: '',
         failure: null,
       };
-      cache = [];
+      cache = undefined;
       s.inFlight = true;
       record(s, 'dispatch', {
         stage: s.design?.stage || s.workflow?.stage,
@@ -231,7 +285,8 @@ export function registerLoop(pi, openStore = store) {
     }
     try {
       s = revise(s, note, ctx.cwd);
-      cache = [];
+      cache = undefined;
+      diagnostic = undefined;
       if (!persist()) return { action: 'handled' };
       if (kind === 'question')
         notify(resultsText(s, ctx.cwd) + '\nLast observed: ' + (s.actions.at(-1) || 'Nothing verified yet.'));
@@ -259,13 +314,14 @@ export function registerLoop(pi, openStore = store) {
       s,
       owned && inRun ? `[pi-loop ${s.id} ${s.i}]` : null,
       contextBudget(ctx, s),
-      turn?.offline,
+      turn?.offline || (turn?.task && !webMode(s) && !turn.investigating),
     ),
   );
   pi.on('turn_start', () => {
     if (turn) {
       turn.batchCalls = 0;
       turn.batchMayMutate = false;
+      delete turn.checkpointCall;
     }
   });
   pi.on('tool_call', (e) => {
@@ -277,23 +333,33 @@ export function registerLoop(pi, openStore = store) {
         terminate: true,
         reason: 'Operator updated the goal. End this turn; the controller will dispatch the revised goal.',
       };
-    if (turn.cutout)
-      return { block: true, terminate: true, reason: 'Repeated blocked route. End this dispatch.' };
+    if (turn.proposal || (turn.cutout && e.toolName !== checkpointName))
+      return { block: true, terminate: true, reason: 'Work session closed. Await settlement.' };
+    if (e.toolName === checkpointName) {
+      if (!turn.native || e.parentToolCallId || turn.batchCalls || turn.batchSize > 1 || turn.checkpointCall)
+        return { block: true, reason: 'Use loop_checkpoint alone after the work and its measurements.' };
+      turn.checkpointCall = e.toolCallId;
+      return;
+    }
     const decision = policy(s, e, ctx, turn, pi.getAllTools());
     if (decision.reason) {
       if (decision.pause) end('paused', decision.reason, true);
-      else if (decision.detour && turn.task && !turn.investigating) {
-        // One redirect, then end the detour instead of paying for another
-        // sequence of tool variants. Pi still settles outstanding siblings.
-        turn.denials = (turn.denials || 0) + 1;
-        if (turn.denials >= 2) {
-          turn.cutout = decision.detour;
+      else if (!turn.investigating) {
+        if (denyRoute(turn, decision.detour || 'unproductive', e))
           return { block: true, terminate: true, reason: decision.reason };
-        }
       }
       return { block: true, reason: decision.reason };
     }
     if (decision.discovery) return;
+    const repeated = turn.task && !turn.inspectFirst && repeatedRead(turn, e, ctx.cwd);
+    if (repeated) {
+      turn.cutout = 'reads';
+      return {
+        block: true,
+        terminate: true,
+        reason: `Unchanged read already observed (${repeated.digest}). Use the existing evidence or a narrower range.`,
+      };
+    }
     turn.batchCalls++;
     if (!decision.mutating) return;
     turn.batchMayMutate = true;
@@ -305,11 +371,13 @@ export function registerLoop(pi, openStore = store) {
         cmd: e.input.command,
         wrapped: decision.wrapper,
         runs: decision.call.runs,
+        before: turn.seen,
       });
       e.input.command = decision.wrapper;
     }
     journal(s, e.toolName, e.input, ctx.cwd, turn.seen, e.toolCallId, guard);
     turn.seen = [];
+    turn.repeatedReads = 0;
     if (!persist())
       return { block: true, terminate: true, reason: 'Mutation not started: intent checkpoint failed.' };
   });
@@ -353,6 +421,7 @@ export function registerLoop(pi, openStore = store) {
     }
     const { toolName: name, input } = e,
       local = browserCall(e);
+    if (name === checkpointName) return;
     if (local) {
       if (['close_page', 'navigate_page'].includes(local.op)) {
         localPages.delete(local.args.pageId);
@@ -365,6 +434,21 @@ export function registerLoop(pi, openStore = store) {
     }
     const sandbox = turn.wrappers.get(e.toolCallId),
       confined = !!sandbox && sandbox.wrapped === input?.command;
+    if (confined && turn.batchCalls === 1) {
+      // Keep previous evidence only after observing the actual isolated
+      // invocation. Neither a requested wrapper nor an unreturned call counts.
+      turn.seen = sandbox.before;
+      if (e.isError) {
+        const assertion = e.content
+          ?.find((x) => x.type === 'text')
+          ?.text?.match(/^AssertionError \[ERR_ASSERTION\]: ([^\r\n]{1,160})$/m);
+        if (assertion)
+          try {
+            diagnostic = clean(assertion[1]);
+          } catch {}
+      }
+    }
+    if (sandbox) turn.wrappers.delete(e.toolCallId);
     const p = localPath(input?.path, ctx.cwd);
     const active = s.workflow?.tasks.find((t) => t.id === turn.task);
     if (!e.isError && ['write', 'edit'].includes(name)) {
@@ -450,6 +534,7 @@ export function registerLoop(pi, openStore = store) {
     if (s.workflow) markSource(s, e, r, pages, ctx.cwd);
     if (!unresolved(s)) turn.inspectFirst = false;
     if (s.design) r.designOffset = input?.offset ?? 1;
+    noteObservation(turn, r);
     turn.seen.push(r);
     if (!webMode(s) && !s.design)
       return {
@@ -457,13 +542,15 @@ export function registerLoop(pi, openStore = store) {
           ...e.content,
           {
             type: 'text',
-            text: `${r.body === 'Command completed successfully' || r.image ? r.body + '\n' : ''}[Loop receipt ${r.digest} from ${r.name}. Cite this id and match a short literal output excerpt verbatim. Put interpretation in note. A later mutation or shell call invalidates this receipt.]`,
+            text: `${r.body === 'Command completed successfully' || r.image ? r.body + '\n' : ''}[Loop receipt ${r.digest} from ${r.name}. ${turn.native ? 'Use ID in evidence.' : 'Cite this id and match a short literal output excerpt verbatim. Put interpretation in note.'} A later mutation or shell call invalidates this receipt.]`,
           },
         ],
       };
   });
   pi.on('message_end', (e) => {
     if (!inRun || e.message.role !== 'assistant') return;
+    noteUsage(turn, e.message.usage);
+    turn.batchSize = e.message.content?.filter((x) => x.type === 'toolCall').length || 0;
     turn.failure = failureOf(e.message);
     turn.last =
       e.message.stopReason === 'stop'
@@ -484,8 +571,9 @@ export function registerLoop(pi, openStore = store) {
     }
     inRun = false;
     try {
+      saveHandoff(s, turn);
       const verified = settleTurn(s, turn, ctx);
-      if (s.reportRepair) cache = repairable(turn.seen, ctx.cwd);
+      cache = handoffReceipts(s, turn);
       if (s.retry)
         notify(
           `Provider ${s.retry.kind}; retry ${s.retry.attempt} at ${new Date(s.retry.at).toISOString()}. Work is saved. /loop pause cancels the retry.`,

@@ -12,7 +12,7 @@ import { hash, record } from './ledger.mjs';
 import { proofOf, resolveChecks, verifyLegacy } from './evidence.mjs';
 export { hash, store } from './ledger.mjs';
 export { receipt, proofOf } from './evidence.mjs';
-export const coreVersion = '2.0.2';
+export const coreVersion = '3.0.0';
 const suspect =
   /(?:-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{8,}|\bBearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|:\/\/[^\s/]+:[^\s/]+@)/i;
 class ReportError extends Error {}
@@ -124,7 +124,7 @@ export function finish(s, r, receipts, env = {}) {
     for (const k of ['scope', 'criteria', 'plan', 'action', 'next']) fields[k] = clean(r[k], k);
     if ((r.state === 'done' || env.completing) && unresolved(s))
       throw new ReportError('Recovery is incomplete. Read the interrupted targets first.');
-    const hits = resolveChecks(r.checks ?? [], receipts, env.cwd);
+    const hits = resolveChecks(r.checks ?? [], receipts, env.cwd, env.native);
     if (r.state !== 'blocked' && !hits.length) throw new ReportError('no successful inspection cited');
     const evidence = hits.map((v, i) =>
       proofOf(v, clean(r.checks[i].note, `checks[${i}].note`), env.criterion),
@@ -237,6 +237,11 @@ export function pauseNotice(s) {
       ...lines,
       ...(limit ? ['Budget: resuming with --until-done removes your time and iteration limits.'] : []),
     ].join('\n');
+  if (/^No runnable tasks:.*Controller stopped/.test(reason))
+    return card(
+      brief(reason.slice('No runnable tasks: '.length)),
+      'No permission change is needed. Inspect /loop history, then retry with: ' + resume,
+    );
   if (/^No runnable tasks:/.test(reason))
     return card(
       brief(reason.slice('No runnable tasks: '.length)),

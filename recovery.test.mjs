@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { start, store, hash } from './core.mjs';
-import { selectTask, validateTasks } from './workflow.mjs';
+import { start, store, hash, receipt, proofOf } from './core.mjs';
+import { selectTask, validateTasks, sourcesFor } from './workflow.mjs';
 import { registerLoop } from './controller.mjs';
 
-function run(t, configure) {
+function run(t, configure, native = false) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1800000000000 });
   const cwd = mkdtempSync(path.join(tmpdir(), 'loop-recover-')),
     open = () => store(cwd, path.join(cwd, 'state'));
@@ -37,12 +37,19 @@ function run(t, configure) {
   selectTask(s.workflow);
   db.put(s);
   let cmd,
+    checkpoint,
+    tools = ['read', 'bash', 'write'],
     serial = 0;
   const hooks = {},
     messages = [],
     notifications = [];
   const ctx = {
     cwd,
+    sessionManager: {
+      getBranch: () => [],
+      getSessionDir: () => cwd,
+      getSessionFile: () => path.join(cwd, 'current.jsonl'),
+    },
     isIdle: () => true,
     hasPendingMessages: () => false,
     abort() {},
@@ -55,7 +62,18 @@ function run(t, configure) {
         on: (type, h) => (hooks[type] = h),
         registerCommand: (_, c) => (cmd = (x) => c.handler(x, ctx)),
         sendUserMessage: (m) => messages.push(m),
-        getAllTools: () => [],
+        getAllTools: () => (native ? [checkpoint] : []),
+        ...(native
+          ? {
+              registerTool: (tool) => {
+                checkpoint = tool;
+              },
+              getActiveTools: () => [...tools],
+              setActiveTools: (names) => {
+                tools = names;
+              },
+            }
+          : {}),
       },
       open,
     );
@@ -110,6 +128,13 @@ function run(t, configure) {
     messages,
     notifications,
     history: () => db.history(s.id, 1000),
+    tools: () => tools,
+    checkpoint: async (result, extra = {}) => {
+      const args = { result, summary: 'Measured July in app.txt', ...extra };
+      const { gate, event } = call('loop_checkpoint', args);
+      assert.ok(!gate?.block, gate?.reason);
+      return checkpoint.execute(event.toolCallId, args);
+    },
   };
 }
 const report = {
@@ -118,6 +143,300 @@ const report = {
   action: 'Saved app.txt',
   checks: [{ tool: 'read', match: 'July', note: 'Read app.txt' }],
 };
+
+// Synthetic reconstruction of the iteration-568 failure shape. No copied
+// checkpoint, commands, live connection, game workspace or actual Pi log.
+test('field shape: 12 previous-session holds, two source roles, eleven verified, thirteen waiting on one offline root', async (t) => {
+  const f = run(
+    t,
+    (s, cwd) => {
+      const goal = 'Follow SPEC.md. Inspect COVERAGE.md first. Keep COVERAGE.md current. Do not deploy.';
+      const live = 'Check the live runner.',
+        second = 'Check live inventory.';
+      Object.assign(s, {
+        i: 568,
+        goal,
+        originalGoal: goal,
+        goalVersion: 2,
+        goalAmendments: [live, second],
+        reason: 'No runnable tasks: T2',
+        requirements: [],
+      });
+      const put = (p, text) => writeFileSync(path.join(cwd, p), text);
+      put('SPEC.md', 'Run an offline trip fixture.');
+      put('COVERAGE.md', 'No unsupported events enabled.');
+      const board = s.workflow,
+        verified = new Set([1, 3, 6, 7, 8, 9, 10, 14, 15, 23, 25]);
+      board.sources = sourcesFor(goal, cwd);
+      assert.equal(board.sources.length, 2);
+      const r = receipt('read', { content: [{ type: 'text', text: 'July' }] }, { path: 'app.txt' }, cwd);
+      board.tasks = Array.from({ length: 27 }, (_, index) => {
+        const n = index + 1,
+          id = 'T' + n;
+        const task = {
+          id,
+          outcome: 'Check ' + id,
+          requirement: 'Check version',
+          acceptance: 'Inspect app.txt',
+          state: 'todo',
+          dependsOn: [],
+          proof: [],
+        };
+        if (verified.has(n))
+          return {
+            ...task,
+            state: 'verified',
+            proof: [proofOf(r, 'Observed July', id)],
+            verifiedCriteria: [{ kind: 'file', path: 'app.txt', receipts: [r.digest] }],
+          };
+        if (n === 2)
+          return {
+            ...task,
+            state: 'blocked',
+            blocker: 'Repeated replay attempts; use a different verification route for T2.',
+            acceptance:
+              'An offline fixture observes travel and reward. Unsupported cases are named in COVERAGE.md.',
+            detours: 2,
+            reassessed: true,
+          };
+        if (n === 24 || n === 27)
+          return {
+            ...task,
+            state: 'blocked',
+            operatorRevision: n === 24 ? 1 : 2,
+            outcome: n === 24 ? live : second,
+            blocker: 'Stop the loop to inspect a live service.',
+          };
+        return { ...task, dependsOn: ['T2'] };
+      });
+      const archive = [{ type: 'session', cwd, id: 'old' }],
+        operations = [];
+      const add = (message) =>
+        archive.push({ type: 'message', message, id: String(archive.length), parentId: archive.at(-1).id });
+      const hold = (tool, id) =>
+        operations.push({ id: hash(id).slice(0, 16), iteration: 520, result: 'returned', tool });
+      add({ role: 'user', content: [{ type: 'text', text: `[pi-loop ${s.id} 520]\nOld session` }] });
+      for (let i = 0; i < 11; i++) {
+        const name = i < 6 ? 'codemode' : 'bash',
+          id = 'old-' + i;
+        const args =
+          i < 6 ? { code: 'opaque example ' + i } : { command: `node prior-${i}.js private-value` };
+        hold(name, id);
+        add({ role: 'assistant', content: [{ type: 'toolCall', name, id, arguments: args }] });
+        const result = { role: 'toolResult', toolName: name, toolCallId: id, isError: false };
+        if (i === 0) {
+          hold('bash', 'child');
+          result.nestedCalls = {
+            complete: true,
+            calls: [
+              {
+                id: 'child',
+                name: 'bash',
+                status: 'ok',
+                arguments: { command: 'node prior-nested.js private-value' },
+              },
+            ],
+          };
+        }
+        add(result);
+      }
+      put('older.jsonl', archive.map((row) => JSON.stringify(row)).join('\n'));
+      s.quarantine = { journal: { operations, paths: [], opaque: true }, finding: 'Past effects unknown.' };
+    },
+    true,
+  );
+  await f.cmd('resume');
+  const prompt = f.enter();
+  assert.match(prompt, /OFFLINE TASK T2/);
+  assert.doesNotMatch(prompt, /Check live inventory|Check the live runner|Stop the loop/);
+  assert.equal(f.s.quarantine.journal.operations.length, 12);
+  assert.ok(f.s.quarantine.journal.operations.every((o) => o.fingerprint));
+  assert.equal(f.history().filter((e) => e.kind === 'bound-guard').length, 12);
+  assert.doesNotMatch(JSON.stringify(f.s), /private-value|opaque example/);
+  assert.equal(f.s.workflow.tasks.filter((t) => t.state === 'verified').length, 11);
+  assert.equal(f.s.workflow.tasks.filter((t) => t.state === 'todo').length, 13);
+  assert.ok(f.call('bash', { command: 'node prior-nested.js a' }).gate.block);
+  f.tool('read', { path: 'app.txt' }, 'July');
+  f.tool(
+    'bash',
+    {
+      command:
+        'wc -l SPEC.md; git status --short --untracked-files=no; rg -n reward COVERAGE.md | cut -c1-167',
+    },
+    'Read-only summary',
+  );
+  f.tool(
+    'edit',
+    {
+      path: 'COVERAGE.md',
+      edits: [{ oldText: 'No unsupported events enabled.', newText: 'Check travel next.' }],
+    },
+    'Edited',
+  );
+  f.write('COVERAGE.md', 'Check travel next.');
+  f.tool('read', { path: 'COVERAGE.md' }, 'Check travel next.');
+  const claim = await f.checkpoint('verified');
+  assert.match(claim.content[0].text, /Behavior requires/);
+  const handoff = await f.checkpoint('working', {
+    summary: 'Recorded the outstanding offline cases.',
+    next: 'Verify travel and matching reward separately.',
+  });
+  assert.match(handoff.content[0].text, /submitted/);
+  f.settle();
+  assert.equal(f.s.phase, 'active');
+  assert.equal(f.s.workflow.active, 'T2');
+  assert.equal(f.s.workflow.tasks.filter((t) => t.state === 'verified').length, 11);
+  assert.equal(f.s.workflow.tasks.filter((t) => t.state === 'blocked').length, 2);
+  assert.equal(f.s.quarantine.journal.operations.length, 12);
+  assert.match(f.enter(), /Verify travel and matching reward/);
+});
+
+test('native: invalid claims correct in place, a valid proposal fences siblings, then stale evidence fails on settlement', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  assert.match(f.enter(), /loop_checkpoint/);
+  assert.ok(f.tools().includes('loop_checkpoint'));
+  assert.match((await f.checkpoint('verified')).content[0].text, /Not accepted/);
+  f.tool('read', { path: 'app.txt' }, 'July');
+  assert.match((await f.checkpoint('verified', { evidence: ['unknown'] })).content[0].text, /stale evidence/);
+  assert.equal((await f.checkpoint('verified')).terminate, true);
+  assert.ok(f.call('write', { path: 'app.txt', content: 'late' }).gate.block);
+  assert.equal(f.s.workflow.tasks[0].state, 'doing');
+  f.write('app.txt', 'August');
+  f.settle();
+  assert.equal(f.s.workflow.tasks[0].state, 'doing');
+  assert.equal(f.s.stalls, 1);
+  assert.ok(!f.history().some((e) => e.kind === 'verified'));
+  await f.cmd('pause');
+  assert.deepEqual(f.tools(), ['read', 'bash', 'write']);
+});
+test('native: handoff retains versioned readings for the same task, never for final audit; usage survives reload', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  f.enter();
+  const read = f.tool('read', { path: 'app.txt' }, 'July');
+  const id = /Loop receipt (\w+)/.exec(read.content.at(-1).text)[1];
+  f.emit('message_end', {
+    message: {
+      role: 'assistant',
+      stopReason: 'toolUse',
+      content: [],
+      usage: { input: 900, output: 120, cacheRead: 280, totalTokens: 1300 },
+    },
+  });
+  await f.checkpoint('working', { next: 'Confirm the delivery format.' });
+  f.settle();
+  assert.equal(f.s.workflow.tasks[0].usage.totalTokens, 1300);
+  const prompt = f.enter();
+  assert.ok(prompt.includes(id));
+  assert.match(prompt, /Last checkpoint.*July/);
+  const done = await f.checkpoint('verified', { evidence: [id] });
+  assert.match(done.content[0].text, /submitted/);
+  f.settle();
+  assert.equal(f.s.workflow.stage, 'audit');
+  const audit = f.enter();
+  assert.match(audit, /FINAL AUDIT/);
+  assert.ok(!audit.includes('read IDs retained'));
+  assert.match((await f.checkpoint('complete', { evidence: [id] })).content[0].text, /Not accepted/);
+  f.tool('read', { path: 'app.txt' }, 'July');
+  await f.checkpoint('complete');
+  f.settle();
+  assert.equal(f.s.phase, 'complete');
+  assert.deepEqual(f.tools(), ['read', 'bash', 'write']);
+  f.emit('session_shutdown');
+  f.launch();
+  await f.cmd('results');
+  assert.match(f.notifications.at(-1), /1,300 tokens/);
+});
+test('native: a blocked method is not a human decision; an actual permission boundary releases independent work', async (t) => {
+  const f = run(
+    t,
+    (s) => {
+      s.workflow.tasks.push({
+        ...s.workflow.tasks[0],
+        id: 'T2',
+        state: 'todo',
+        outcome: 'Check independent notes',
+        acceptance: 'Read notes.txt',
+      });
+    },
+    true,
+  );
+  await f.cmd('resume');
+  f.enter();
+  const denied = await f.checkpoint('blocked', { next: 'Try using a different tool.' });
+  assert.match(denied.content[0].text, /Not accepted/);
+  const boundary = await f.checkpoint('blocked', {
+    summary: 'Awaiting write permission',
+    need: 'permission',
+    next: 'Permission to change the locked calendar is required.',
+  });
+  assert.match(boundary.content[0].text, /submitted/);
+  f.settle();
+  assert.equal(f.s.phase, 'active');
+  assert.equal(f.s.workflow.tasks[0].state, 'blocked');
+  const prompt = f.enter();
+  assert.match(prompt, /CURRENT TASK T2/);
+  assert.doesNotMatch(prompt, /locked calendar/);
+});
+test('native: amendments and pause win even after a successful preview', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  f.enter();
+  f.tool('read', { path: 'app.txt' }, 'July');
+  await f.checkpoint('verified');
+  f.emit('input', { source: 'rpc', streamingBehavior: 'steer', text: 'Keep all changes offline.' });
+  f.settle('', 'error', '401 Unauthorized');
+  assert.equal(f.s.goalVersion, 1);
+  assert.equal(f.s.phase, 'active');
+  assert.equal(f.s.workflow.tasks[0].state, 'doing');
+  assert.ok(!f.s.retry);
+  assert.match(f.enter(), /Keep all changes offline/);
+  f.tool('read', { path: 'app.txt' }, 'July');
+  await f.checkpoint('verified');
+  await f.cmd('pause');
+  f.settle();
+  assert.equal(f.s.phase, 'paused');
+  assert.ok(!f.history().some((e) => e.kind === 'verified'));
+});
+test('native: a read loop yields the receipt for reporting, not another full investigation', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  f.enter();
+  for (let n = 0; n < 4; n++) f.tool('read', { path: 'app.txt' }, 'July');
+  assert.ok(f.call('read', { path: 'app.txt' }).gate.terminate);
+  f.settle();
+  assert.equal(f.s.phase, 'active');
+  assert.equal(f.s.reportRepair, true);
+  assert.match(f.enter(), /REPORT REPAIR ONLY/);
+  assert.match((await f.checkpoint('verified')).content[0].text, /submitted/);
+  f.settle();
+  assert.equal(f.s.workflow.stage, 'audit');
+});
+test('native: neither text JSON nor nested or parallel checkpoints can bypass the active tool', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  f.enter();
+  f.tool('read', { path: 'app.txt' }, 'July');
+  const call = {
+    toolName: 'loop_checkpoint',
+    input: { result: 'verified', summary: 'July' },
+    toolCallId: 'test',
+  };
+  f.emit('turn_start');
+  assert.ok(f.emit('tool_call', { ...call, parentToolCallId: 'outer' }).block);
+  f.emit('message_end', {
+    message: {
+      role: 'assistant',
+      stopReason: 'toolUse',
+      content: [{ type: 'toolCall' }, { type: 'toolCall' }],
+    },
+  });
+  assert.ok(f.emit('tool_call', call).block);
+  f.settle(report);
+  assert.equal(f.s.workflow.tasks[0].state, 'doing');
+  assert.ok(!f.history().some((e) => e.kind === 'verified'));
+});
 
 test('01/05: a valid report cannot forget a failed operation; replay guarded across reload, unrelated work allowed', async (t) => {
   const f = run(t);
