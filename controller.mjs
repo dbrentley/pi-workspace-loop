@@ -5,6 +5,7 @@ import {designGate,designPrompt,designSources,finishDesign,newDesign,referencedS
 import {boardStatus,initWorkflow,selectTask,flowPrompt,flowGate,inspectAllowed,markSource,finishWorkflow,resumeWorkflow} from './workflow.mjs';
 import {healingDecision,isolateTest,callFingerprint} from './heal.mjs';
 import {browserCall,localBrowserAllowed,trackLocalPage,candidateLogs,newWorkspaceFile} from './local-checks.mjs';
+import {projectLoopContext} from './context.mjs';
 import {amendGoal,isolatedOnly,retireIsolatedHold} from './steering.mjs';
 import {resultsText,taskCard,nextLabel,goalCard} from './results.mjs';
 // Accept a final fenced JSON report after a human-readable summary. Never guess
@@ -20,7 +21,7 @@ export function registerLoop(pi, openStore=store){
  const cancel=()=>{clearTimeout(timer);clearTimeout(deadline);expected='';inRun=false;owned=false;seen=[];last=''};
  const healKey=()=>hash(JSON.stringify([s.id,ctx.cwd,s.goal,s.pendingEffects]));
  function canHeal(){if(!s?.pendingEffects?.opaque||s.design||webMode(s))return null;try{if(s.recoveryCertificate?.key===healKey())return s.recoveryCertificate;const guard=new Set(),files=new Set(),findings=healingDecision(s,ctx.sessionManager?.getBranch?.(),ctx.cwd,guard,files);return findings?{key:healKey(),findings,guard:[...guard],files:[...files].slice(-8)}:null}catch{return null}}
- const show=(full=false)=>{const paused=s?.phase==='paused';const detail=()=>status(s)+(s?.workflow?'\n'+boardStatus(s.workflow):'');const message=s?.phase==='complete'?goalCard(s,ctx.cwd)+'\nTask summaries and evidence: /loop results'+(full?'\n\n'+detail():''):paused?((/^Read-only recovery:|^Interrupted action has unknown effects/.test(s.reason)&&canHeal()&&(s.max==null||s.i<s.max)&&(s.left==null||s.left>0))?'paused: Pi can recover this verification failure automatically.\nRun: /loop resume\nNo acknowledgment or instructions are needed.':pauseNotice(s))+'\nVerified results: /loop results'+(full?'\n\n--- Debug details ---\n'+detail():'\nFull goal, task board and receipts: /loop status'):detail();ctx.ui.notify(message+`\nWorkspace: ${ctx.cwd}\nController: 1.7.0; validator: ${coreVersion}`,paused?'warning':'info')};
+ const show=(full=false)=>{const paused=s?.phase==='paused';const detail=()=>status(s)+(s?.workflow?'\n'+boardStatus(s.workflow):'');const message=s?.phase==='complete'?goalCard(s,ctx.cwd)+'\nTask summaries and evidence: /loop results'+(full?'\n\n'+detail():''):paused?((/^Read-only recovery:|^Interrupted action has unknown effects/.test(s.reason)&&canHeal()&&(s.max==null||s.i<s.max)&&(s.left==null||s.left>0))?'paused: Pi can recover this verification failure automatically.\nRun: /loop resume\nNo acknowledgment or instructions are needed.':pauseNotice(s))+'\nVerified results: /loop results'+(full?'\n\n--- Debug details ---\n'+detail():'\nFull goal, task board and receipts: /loop status'):detail();ctx.ui.notify(message+`\nWorkspace: ${ctx.cwd}\nController: 1.7.1; validator: ${coreVersion}`,paused?'warning':'info')};
  let sessionEpoch=0;
  let unsaved=false, draining=false, batchCalls=0, batchMayMutate=false;
  const localPages=new Map(),gameCheck=()=>s?.quarantine&&/\boffline\b/i.test(s.goal)&&/\bgame\b/i.test(s.goal),localCall=e=>gameCheck()?browserCall(e):null;
@@ -68,9 +69,8 @@ export function registerLoop(pi, openStore=store){
   end('paused','Other input took control.',true);
  });
  pi.on('before_agent_start',(e,c)=>{if(!owned)return;ctx=c;if(e.prompt!==expected||!expected){end('paused','User or other extension took control.',inRun);return}inRun=true;expected='';seen=[];last='';possiblyChanged=false;accessError=false;unconfirmed.clear();isolated.clear();missing.clear();triageFound=false});
- // Remove only earlier loop segments from model context. Preserve everything preceding
- // the loop and restore ordinary conversation as soon as we see a non-loop user turn.
- pi.on('context',(e)=>{if(!owned||!inRun)return;const current=`[pi-loop ${s.id} ${s.i}]`;let skip=false;return {messages:e.messages.filter(m=>{if(m.role==='user'){const v=typeof m.content==='string'?m.content:m.content?.find(x=>x.type==='text')?.text||'';if(/^\[pi-loop [0-9a-f-]{36} \d+\]/i.test(v))skip=!v.startsWith(current)}return !skip})}});
+ // A takeover must not suddenly send the entire unfiltered loop transcript to the provider.
+ pi.on('context',e=>projectLoopContext(e.messages,s,owned&&inRun?`[pi-loop ${s.id} ${s.i}]`:null));
  // A batch containing a possible mutation and a parallel inspection cannot establish ordering.
  const inspection=(name)=>['read','grep','ls','find'].includes(name)||(name.startsWith('mcp__')&&pi.getAllTools().some(t=>t.name===name&&t.annotations?.readOnlyHint===true&&t.annotations?.destructiveHint!==true));
  pi.on('turn_start',()=>{batchCalls=0;batchMayMutate=false});
