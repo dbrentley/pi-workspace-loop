@@ -2,7 +2,7 @@
 // Analysis of Pi's session entries is local/read-only; no snippets or old commands are evaluated.
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {existsSync,realpathSync} from 'node:fs';
+import {existsSync,realpathSync,readdirSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {clean} from './core.mjs';
 import {fileURLToPath} from 'node:url';
@@ -12,8 +12,7 @@ const quote=v=>"'"+v.replaceAll("'","'\\''")+"'";
 const cmdTest=/^node ((?:\.\/)?tests?\/[\w./-]+\.(?:cjs|mjs|js))((?: [\w./-]+)*)$/;
 let available;
 export function isolateTest(command,cwd){
- if(process.platform!=='linux'||typeof command!=='string')return null;const m=cmdTest.exec(command);if(!m)return null;
- const args=[m[1],...m[2].trim().split(' ').filter(Boolean)];if(args.some(a=>a.startsWith('-')||!inside(path.resolve(cwd,a),cwd)))return null;
+ if(process.platform!=='linux'||typeof command!=='string')return null;const m=cmdTest.exec(command),batch=/^node --test tests\/([\w-]*)\*\.test\.(cjs|mjs|js)$/.exec(command);let args;if(batch){try{const files=readdirSync(path.join(cwd,'tests'),{withFileTypes:true}).filter(e=>e.isFile()&&/^[\w.-]+$/.test(e.name)&&e.name.startsWith(batch[1])&&e.name.endsWith('.test.'+batch[2])).map(e=>'tests/'+e.name).sort();if(!files.length||files.length>512)return null;args=['--test','--test-concurrency=1',...files]}catch{return null}}else{if(!m)return null;args=[m[1],...m[2].trim().split(' ').filter(Boolean)];if(args.some(a=>a.startsWith('-')||!inside(path.resolve(cwd,a),cwd)))return null;}
  if(available===undefined)available=existsSync('/usr/bin/bwrap')&&spawnSync('/usr/bin/bwrap',['--unshare-all','--die-with-parent','--ro-bind','/usr','/usr','--ro-bind-try','/lib','/lib','--ro-bind-try','/lib64','/lib64','--','/usr/bin/true'],{timeout:1500,stdio:'ignore'}).status===0;
  if(!available)return null;
  const argv=['/usr/bin/bwrap','--unshare-all','--die-with-parent','--new-session','--clearenv','--setenv','PATH','/usr/bin:/bin','--setenv','HOME','/tmp','--ro-bind','/usr','/usr','--ro-bind-try','/lib','/lib','--ro-bind-try','/lib64','/lib64','--proc','/proc','--dev','/dev','--tmpfs','/tmp','--ro-bind',realpathSync(cwd),'/workspace','--ro-bind',realpathSync(process.execPath),'/node','--chdir','/workspace','--','/node',...args];return argv.map(quote).join(' ');
