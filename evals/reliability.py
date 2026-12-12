@@ -53,8 +53,13 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b'{"error":{"message":"Service unavailable"}}')
             return
         if stage == 'intake':
-            step = (dict(route='specified', reason='Defined output', tasks=[TASK],
+            task = dict(TASK, acceptance='Open calendar.txt offline and find July.') if case in ('redirect', 'detour') else TASK
+            step = (dict(route='specified', reason='Defined output', tasks=[task],
                          sources=[dict(id='S1', summary=RULE, match=RULE)]) if count else ('read', {'path': 'RULES.md'}))
+        elif (case == 'redirect' and i == 2) or case == 'detour':
+            # No network even on a policy regression. A third request in the same
+            # dispatch would mean the terminating Pi result did not take effect.
+            step = ('bash', {'command': 'curl --version'}) if count < 2 else 'Unbounded detour.'
         elif case == 'steer' and i == 2:
             if not s.get('goalVersion'):
                 server.pi.stdin.write(json.dumps({'type': 'steer', 'message': CANCEL}) + '\n')
@@ -73,7 +78,7 @@ class Model(http.server.BaseHTTPRequestHandler):
             else:
                 step = (dict(task='T2', taskResult='verified', action='Inspected existing notes', checks=checks)
                         if count else ('read', {'path': 'notes.txt'}))
-        elif case == 'transport':
+        elif case in ('transport', 'redirect'):
             if stage == 'execute':
                 step = [('write', {'path': 'calendar.txt', 'content': 'July'}), ('read', {'path': 'calendar.txt'}),
                         dict(task='T1', taskResult='verified', action='Saved calendar', checks=[dict(tool='read', match='July', note='Read calendar')])][min(count, 2)]
@@ -163,9 +168,18 @@ def run(case):
                 if case == 'steer':
                     assert not calendar.exists() and not server.stale and not server.leak and server.sent_tail
                     assert s['goalVersion'] == 1 and s['phase'] == 'complete', (msg, s['next'])
-                elif case == 'transport':
+                elif case in ('transport', 'redirect'):
                     assert s['phase'] == 'complete' and calendar.read_text() == 'July', (msg, s['next'])
-                    assert any(k == 'retry' for k, _ in log) and s['stalls'] == 0
+                    if case == 'redirect':
+                        assert server.counts[2] == 2 and sum(k == 'route-limit' for k, _ in log) == 1, server.counts
+                        assert not any(k == 'intent' and data['tool'] == 'bash' for k, data in log)
+                    else:
+                        assert any(k == 'retry' for k, _ in log) and s['stalls'] == 0
+                elif case == 'detour':
+                    assert s['phase'] == 'paused' and 'out-of-scope' in s['reason'], (msg, s['next'])
+                    assert server.counts == {1: 2, 2: 2, 3: 2}, server.counts
+                    assert sum(k == 'route-limit' for k, _ in log) == 2
+                    assert not any(k in ('intent', 'verified') for k, _ in log)
                 else:
                     assert not calendar.exists() and s['phase'] != 'complete'
                     assert not any(k == 'verified' for k, _ in log), (msg, s['next'])
@@ -184,5 +198,5 @@ def run(case):
 
 
 if __name__ == '__main__':
-    for name in ['steer', 'absent', 'partial', 'mandatory', 'transport']:
+    for name in ['steer', 'absent', 'partial', 'mandatory', 'transport', 'redirect', 'detour']:
         run(name)

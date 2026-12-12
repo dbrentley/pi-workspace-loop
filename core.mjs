@@ -12,7 +12,7 @@ import { hash, record } from './ledger.mjs';
 import { proofOf, resolveChecks, verifyLegacy } from './evidence.mjs';
 export { hash, store } from './ledger.mjs';
 export { receipt, proofOf } from './evidence.mjs';
-export const coreVersion = '2.0.1';
+export const coreVersion = '2.0.2';
 const suspect =
   /(?:-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{8,}|\bBearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|:\/\/[^\s/]+:[^\s/]+@)/i;
 class ReportError extends Error {}

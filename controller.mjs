@@ -4,6 +4,7 @@ import { browser, webMode, recordPage } from './web.mjs';
 import { boardStatus, scheduleTask, selectTask, markSource, refreshSources } from './workflow.mjs';
 import { browserCall, trackLocalPage } from './local-checks.mjs';
 import { projectLoopContext, contextBudget } from './context.mjs';
+import { offlineTask } from './scope.mjs';
 import { steerKind } from './steering.mjs';
 import { resultsText, taskCard, nextLabel, goalCard } from './results.mjs';
 import {
@@ -66,7 +67,7 @@ export function registerLoop(pi, openStore = store) {
           : '\nFull goal, task board and receipts: /loop status');
     } else message = detail();
     notify(
-      message + `\nWorkspace: ${ctx.cwd}\nController: 2.0.1; validator: ${coreVersion}`,
+      message + `\nWorkspace: ${ctx.cwd}\nController: 2.0.2; validator: ${coreVersion}`,
       s?.phase === 'paused' ? 'warning' : 'info',
     );
   }
@@ -144,6 +145,7 @@ export function registerLoop(pi, openStore = store) {
       if (s.phase !== 'active') return finishDispatch();
       turn = {
         task: s.workflow?.active,
+        offline: offlineTask(s),
         version: s.goalVersion || 0,
         inspectFirst,
         initialPaths: s.pendingEffects?.paths?.length || 0,
@@ -257,6 +259,7 @@ export function registerLoop(pi, openStore = store) {
       s,
       owned && inRun ? `[pi-loop ${s.id} ${s.i}]` : null,
       contextBudget(ctx, s),
+      turn?.offline,
     ),
   );
   pi.on('turn_start', () => {
@@ -274,9 +277,20 @@ export function registerLoop(pi, openStore = store) {
         terminate: true,
         reason: 'Operator updated the goal. End this turn; the controller will dispatch the revised goal.',
       };
+    if (turn.cutout)
+      return { block: true, terminate: true, reason: 'Repeated blocked route. End this dispatch.' };
     const decision = policy(s, e, ctx, turn, pi.getAllTools());
     if (decision.reason) {
       if (decision.pause) end('paused', decision.reason, true);
+      else if (decision.detour && turn.task && !turn.investigating) {
+        // One redirect, then end the detour instead of paying for another
+        // sequence of tool variants. Pi still settles outstanding siblings.
+        turn.denials = (turn.denials || 0) + 1;
+        if (turn.denials >= 2) {
+          turn.cutout = decision.detour;
+          return { block: true, terminate: true, reason: decision.reason };
+        }
+      }
       return { block: true, reason: decision.reason };
     }
     if (decision.discovery) return;
@@ -463,7 +477,11 @@ export function registerLoop(pi, openStore = store) {
   pi.on('agent_settled', (e) => {
     draining = false;
     if (!inRun || !owned) return;
-    if (e.aborted) return end('paused', 'Interrupted by user.');
+    if (e.aborted) {
+      // Pi exposes a cancellation bit here, not the identity of its source.
+      record(s, 'interrupted', { via: 'agent_settled', task: turn?.task });
+      return end('paused', 'Interrupted: Pi aborted the turn. The cancellation source was not reported.');
+    }
     inRun = false;
     try {
       const verified = settleTurn(s, turn, ctx);
@@ -536,7 +554,12 @@ export function registerLoop(pi, openStore = store) {
           throw Error('Pi still has pending work. Let it finish or clear the queue, then retry.');
         draining = false;
         if (cmd === 'resume') {
-          s = continueRun(s, text, c.cwd);
+          const history = s?.workflow?.tasks.some(
+            (t) => t.previous?.proof?.length && t.verifiedCriteria?.length && t.state !== 'verified',
+          )
+            ? db.history?.(s.id, 2048)
+            : undefined;
+          s = continueRun(s, text, c.cwd, history);
           bindLegacyGuards(s, c);
         } else {
           if (s && ['active', 'paused'].includes(s.phase))

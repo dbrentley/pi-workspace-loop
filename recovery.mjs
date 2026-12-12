@@ -34,7 +34,14 @@ export function failureOf(msg) {
 }
 export function retryProvider(s, failure) {
   const { kind, after = 0 } = failure;
-  if (kind === 'aborted') return halt(s, 'paused', 'Interrupted by user.');
+  if (kind === 'aborted') {
+    record(s, 'interrupted', { via: 'assistant', task: s.workflow?.active });
+    return halt(
+      s,
+      'paused',
+      'Interrupted: the response was aborted. The cancellation source was not reported.',
+    );
+  }
   if (kind === 'credentials' || kind === 'configuration')
     return halt(
       s,
@@ -88,11 +95,10 @@ export function parseReport(text) {
 export function codeObservation(e, tools = []) {
   if (e.toolName !== 'codemode' || typeof e.input?.code !== 'string') return;
   const code = e.input.code.trim();
-  if (
-    /^return\s+await\s+(?:api|describeNamespace|describeTool|searchTools)\(\s*(['"])[\w .:/-]+\1\s*\);?$/.test(
-      code,
-    )
-  )
+  const lookup = /^return\s+await\s+(?:api|describeNamespace|describeTool|searchTools)\(([^()]*)\);?$/.exec(
+    code,
+  );
+  if (lookup && lookup[1].split(',').every((v) => /^\s*(['"])[\w .:/-]+\1\s*$/.test(v)))
     return { discovery: true };
   const m = /^return\s+await\s+tools\.(mcp__\w+)\((\{[\s\S]*\})\);?$/.exec(code);
   if (!m) return;
@@ -226,7 +232,23 @@ export function settleOperations(s) {
   const j = s.pendingEffects;
   if (!j) return;
   const ops = j.operations || [];
-  if (j.opaque && ops.length && !j.lostUncertain && ops.every((o) => o.result === 'returned'))
+  // A confined failure has no persistent effects. If the same confined
+  // invocation already passed later this turn, don't discard the successful
+  // report or spend another model turn investigating the earlier failure.
+  const resolved = new Set(),
+    failures = new Set();
+  for (const op of ops.slice().reverse()) {
+    if (op.tool !== 'bash' || op.iteration !== s.i || !op.isolated || !op.fingerprint) continue;
+    if (op.result === 'returned') resolved.add(op.fingerprint);
+    else if (op.result === 'error' && resolved.has(op.fingerprint)) failures.add(op);
+  }
+  if (failures.size) record(s, 'isolated-recheck', { ids: [...failures].map((o) => o.id) });
+  if (
+    j.opaque &&
+    ops.length &&
+    !j.lostUncertain &&
+    ops.every((o) => o.result === 'returned' || failures.has(o))
+  )
     j.opaque = false;
   // If a mixed operation failed, inspect file effects alongside the opaque call.
   if (!j.opaque && j.files?.length)

@@ -105,6 +105,7 @@ export function retryRoot(s, resume = false, note = '') {
   const { task, count } = pick;
   task.state = 'todo';
   task.reassessed = true;
+  if (resume) delete task.detours;
   delete task.blocker;
   s.stalls = 0;
   s.reportRepair = false;

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { hash, record } from './ledger.mjs';
+import { trackingSource } from './scope.mjs';
 import { localPath, executions, testRunner, invocation as scriptCall } from './execution.mjs';
 
 // Content versions, not mtimes. Hash only regular workspace files used as evidence.
@@ -586,7 +587,7 @@ export function classifyCitations(s, t, cwd, { legacy = false } = {}) {
       ...(t.inputs || []),
       ...proof.flatMap((p) => [...(p.runs || []), ...(p.arguments || [])]),
       ...(t.verifiedCriteria || []).filter((c) => c.kind !== 'documentation').map((c) => c.path),
-      ...(s.workflow.sources || []).map((x) => x.key),
+      ...(s.workflow.sources || []).filter((x) => !trackingSource(s, x)).map((x) => x.key),
       s.workflow.designFile,
       ...(s.requirements || []).map((x) => x.path),
       ...[...outputs(s.goal, cwd), ...(s.workflow.outputs || [])].map((x) => x.path),
@@ -684,10 +685,18 @@ function migrateProofs(s, cwd) {
   const f = s.workflow,
     review = [],
     restored = [];
+  const trackers = (f.sources || [])
+    .filter((v) => trackingSource(s, v))
+    .map((v) => localPath(v.key, cwd))
+    .filter(Boolean);
   for (const t of f.tasks) {
     if (t.state !== 'verified') continue;
     if (t.verifiedCriteria?.length && t.proof?.length && t.proof.every((p) => p.versions)) {
-      if (t.verifiedCriteria.some((c) => !c.receipts)) classifyCitations(s, t, cwd, { legacy: true });
+      if (
+        t.verifiedCriteria.some((c) => !c.receipts) ||
+        t.proof.some((p) => trackers.includes(p.path) && !p.citation)
+      )
+        classifyCitations(s, t, cwd, { legacy: true });
       continue;
     }
     if (restoreContract(s, t, cwd)) {

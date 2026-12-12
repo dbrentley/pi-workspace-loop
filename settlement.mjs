@@ -1,5 +1,5 @@
 import { finish, halt } from './core.mjs';
-import { finishWorkflow } from './workflow.mjs';
+import { finishWorkflow, redirectDetour } from './workflow.mjs';
 import { finishDesign } from './design.mjs';
 import { webMode, webReport } from './web.mjs';
 import { unresolved } from './verification.mjs';
@@ -77,6 +77,10 @@ export function settleTurn(s, turn, ctx) {
   }
   const before = s.actions,
     active = s.workflow?.tasks.find((t) => t.id === s.workflow.active && t.state === 'doing');
+  if (active && turn.cutout) {
+    redirectDetour(s, active, turn.cutout);
+    return;
+  }
   const r = reportFor(s, turn),
     env = { last, cwd, missing: turn.missing, webOnly: webMode(s) };
   if (s.workflow) finishWorkflow(s, r, seen, env);
@@ -97,7 +101,7 @@ export function settleTurn(s, turn, ctx) {
     !webMode(s) &&
     (!s.workflow || s.workflow.stage === 'execute') &&
     (!r || /checks\[|no successful inspection/.test(s.next)) &&
-    (seen.length || turn.possiblyChanged)
+    (repairable(seen, cwd).length || turn.possiblyChanged)
   );
   if (active?.state === 'verified') {
     delete s.healKey;

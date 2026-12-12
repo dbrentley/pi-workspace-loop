@@ -7,11 +7,14 @@ import { addRequirements, inferRequirements, localPath, unresolved } from './ver
 import { current, refreshEvidence } from './evidence.mjs';
 import { record } from './ledger.mjs';
 import { blockedRoots, rootMessage } from './scheduling.mjs';
+import { restoreTrackerCascade } from './tracker-repair.mjs';
 
 // Upgrade controller-generated instructions in memory, including on status-only
 // loads. Do not rewrite goals, history or checkpoint storage on inspection.
 export function checkpointView(s) {
   if (!s) return s;
+  if (s.reason === 'Interrupted by user.')
+    s.reason = 'Interrupted: the previous turn was aborted. The cancellation source was not reported.';
   for (const field of ['reason', 'next'])
     if (/--reconciled\b/.test(s[field]))
       s[field] = 'Interrupted work needs inspection. Use /loop resume; uncertain actions remain guarded.';
@@ -84,7 +87,7 @@ export function revise(state, text, cwd, retryBlocked = false) {
   retireIsolatedHold(s);
   return s;
 }
-export function continueRun(state, text, cwd) {
+export function continueRun(state, text, cwd, history) {
   if (!state) throw Error('Nothing to resume');
   let s = checkpointView(structuredClone(state));
   const uncap = /^--until-done(?:\s|$)/.test(text);
@@ -105,6 +108,7 @@ export function continueRun(state, text, cwd) {
       [s.goal, ...(s.clarifications || [])].flatMap(inferRequirements).filter((v) => localPath(v.path, cwd)),
       cwd,
     );
+  restoreTrackerCascade(s, cwd, history);
   if (text) s = revise(s, text, cwd, true);
   else resumeWorkflow(s, '', cwd);
   retireIsolatedHold(s);

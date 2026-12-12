@@ -13,6 +13,16 @@ export function localPath(raw, cwd = process.cwd()) {
 // from a data argument, echoed text, redirected command, or a conditional fallback.
 export function invocation(command, cwd = process.cwd()) {
   if (typeof command !== 'string' || /[\r\n]/.test(command)) return null;
+  if (/^node --test(?: tests?\/[\w.-]+\.(?:cjs|mjs|js))+$/.test(command)) {
+    const files = command.split(' ').slice(2);
+    if (files.length > 512 || new Set(files).size !== files.length) return null;
+    return {
+      program: 'node',
+      args: ['--test', '--test-concurrency=1', ...files],
+      runs: files.map((p) => localPath(p, cwd)),
+      fixture: true,
+    };
+  }
   const batch = /^node --test tests\/([\w-]*)\*\.test\.(cjs|mjs|js)$/.exec(command);
   if (batch) {
     let files;

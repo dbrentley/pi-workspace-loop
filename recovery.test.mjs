@@ -207,6 +207,67 @@ test('1.5 recovery shows no retired flag and moves past six returned shell calls
   assert.ok(!f.history().some((v) => ['intent', 'verified', 'complete'].includes(v.kind)));
 });
 
+test('a mid-dispatch dependency change cannot reintroduce old takeover context or widen offline authority', async (t) => {
+  const f = run(t, (s) => {
+    const root = s.workflow.tasks[0];
+    Object.assign(root, {
+      state: 'verified',
+      verifiedCriteria: [{ kind: 'file', path: 'app.txt' }],
+      proof: [{ tool: 'read', path: 'app.txt', versions: { 'app.txt': hash('July') } }],
+    });
+    s.workflow.tasks.push({
+      ...root,
+      id: 'T2',
+      state: 'todo',
+      proof: [],
+      dependsOn: ['T1'],
+      acceptance: 'An offline fixture tests the saved file.',
+    });
+  });
+  await f.cmd('resume');
+  const prompt = f.enter();
+  assert.match(prompt, /OFFLINE TASK T2/);
+  f.tool('write', { path: 'app.txt', content: 'August' }, 'written');
+  assert.equal(f.s.workflow.active, null);
+  assert.ok(f.call('mcp__remote__read', {}).gate?.block);
+  const user = (content) => ({ role: 'user', content });
+  const result = f.emit('context', { messages: [user('Old takeover instruction'), user(prompt)] });
+  assert.deepEqual(result.messages, [user(prompt)]);
+});
+
+test('unknown cancellation stays paused, records which signal fired and never attributes it to the user', async (t) => {
+  const f = run(t, (s) => Object.assign(s, { reason: 'Interrupted by user.', inFlight: true }));
+  await f.cmd('status');
+  assert.doesNotMatch(f.notifications.at(-1), /by user/i);
+  assert.match(f.notifications.at(-1), /cancellation source was not reported/i);
+  assert.equal(f.s.reason, 'Interrupted by user.', 'status must not change an older checkpoint');
+  await f.cmd('resume');
+  f.enter();
+  // The transcript alone showed an aborted message. A concurrent Pi run
+  // cancellation takes precedence and leaves the dispatch open for inspection.
+  f.emit('message_end', {
+    message: { role: 'assistant', stopReason: 'aborted', errorMessage: 'Operation aborted', content: [] },
+  });
+  f.emit('agent_settled', { aborted: true });
+  assert.equal(f.s.phase, 'paused');
+  assert.equal(f.s.inFlight, true);
+  assert.doesNotMatch(f.s.reason, /by user/i);
+  assert.equal(f.history().findLast((e) => e.kind === 'interrupted').data.via, 'agent_settled');
+  t.mock.timers.tick(60000);
+  assert.equal(f.messages.length, 0);
+  await f.cmd('resume');
+  f.enter();
+  f.settle('', 'aborted', 'Operation aborted');
+  assert.equal(f.s.phase, 'paused');
+  assert.equal(f.s.inFlight, false);
+  assert.doesNotMatch(f.s.reason, /by user/i);
+  assert.equal(f.history().findLast((e) => e.kind === 'interrupted').data.via, 'assistant');
+  await f.cmd('resume');
+  f.enter();
+  await f.cmd('pause');
+  assert.match(f.s.reason, /Paused by user/);
+});
+
 test('06: transport errors back off without work stalls, stop cancels the retry', async (t) => {
   const f = run(t);
   await f.cmd('resume');

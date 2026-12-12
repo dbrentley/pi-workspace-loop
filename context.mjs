@@ -1,5 +1,6 @@
 // Project provider input, never the original Pi session. A steer is a user
 // message *inside* the current dispatch, not the start of an ordinary exchange.
+import { offlineTask } from './scope.mjs';
 const marker = /^\[pi-loop ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) (\d+)\](?:\s|$)/i;
 const clip = (v, n) => String(v ?? '').slice(0, n);
 const text = (m) =>
@@ -63,10 +64,21 @@ function bounded(messages, budget) {
   }
   return keep.reverse().flat();
 }
-export function projectLoopContext(messages, s, current = null, budget = 120000) {
+export function projectLoopContext(messages, s, current = null, budget = 120000, offline = offlineTask(s)) {
   if (!s) return;
+  // A resumed offline dispatch is self-contained. A pre-resume takeover is
+  // not another outstanding instruction. Keep all current steering and do
+  // not modify the original transcript or the ordinary takeover projection.
+  const start =
+    current && offline
+      ? messages.findLastIndex((m) => m.role === 'user' && text(m)?.startsWith(current))
+      : -1;
+  if (start >= 0) {
+    messages = messages.slice(start);
+    budget = Math.min(budget, 56000);
+  }
   let hide = false,
-    changed = false,
+    changed = start > 0,
     lastHidden = -1,
     stamp;
   const out = [],

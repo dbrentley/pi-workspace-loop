@@ -9,6 +9,7 @@ import { isolateTest, searchOnly } from './heal.mjs';
 import { invocation } from './execution.mjs';
 import { browserCall, localBrowserAllowed, newWorkspaceFile } from './local-checks.mjs';
 import { codeObservation, replayReason } from './recovery.mjs';
+import { offlineTask } from './scope.mjs';
 
 export const builtinRead = (name) => ['read', 'grep', 'ls', 'find'].includes(name);
 export function policy(s, e, ctx, turn, tools) {
@@ -19,9 +20,33 @@ export function policy(s, e, ctx, turn, tools) {
   const block = (reason) => ({ reason });
   const known = tools.find((t) => t.name === name)?.annotations;
   const local = browserCall(e);
+  // A prerequisite edit can invalidate the board mid-turn. It must never
+  // relax the scope of the dispatch that issued that edit.
+  const offline = turn.offline || offlineTask(s);
+  const workspacePage = localBrowserAllowed(local, localPages, cwd);
+  const browserLookup =
+    offline &&
+    /\bbrowser\b/i.test(offline.acceptance) &&
+    ((name === 'tool_search' && /\b(?:browser|chrome)\b|mcp__chrome/i.test(input?.query || '')) ||
+      (codeObservation(e)?.discovery && /mcp__chrome/.test(input.code)));
+  if (
+    offline &&
+    !workspacePage &&
+    !browserLookup &&
+    (name === 'tool_search' ||
+      name === 'codemode' ||
+      name.startsWith('mcp__') ||
+      (['bash', 'powershell'].includes(name) &&
+        /(?:https?:\/\/|(?:^|[;&|\s])(?:curl|wget|ssh|scp|sftp|Invoke-WebRequest|Invoke-RestMethod)(?=\s|$))/i.test(
+          input?.command || '',
+        )))
+  )
+    return {
+      reason: `${offline.id} is offline. Skip service discovery and live checks. Use read, grep, ls, find or a direct workspace test instead. Do not retry this route.`,
+      detour: 'offline',
+    };
   const localRead =
-    localBrowserAllowed(local, localPages, cwd) &&
-    ['take_snapshot', 'list_console_messages', 'wait_for'].includes(local.op);
+    workspacePage && ['take_snapshot', 'list_console_messages', 'wait_for'].includes(local.op);
   const browserRead =
     /^mcp__chrome(?:_devtools)?__(?:take_snapshot|list_console_messages)$/.test(name) && !input.filePath;
   const wrappedRead = codeObservation(e, tools);
@@ -43,6 +68,7 @@ export function policy(s, e, ctx, turn, tools) {
     !s.design &&
     !webMode(s) &&
     (s.quarantine ||
+      offline ||
       s.workflow?.stage === 'audit' ||
       /\boffline\b|do not start live/i.test([s.goal, s.scope, s.criteria].join(' ')));
   const call = check ? invocation(input.command, cwd) : null;
@@ -102,14 +128,18 @@ export function policy(s, e, ctx, turn, tools) {
   if (duplicate(s, name, input, cwd))
     return block('That exact change was already reconciled. Do not replay it. Inspect current state.');
   const replay = replayReason(s, e, cwd, wrapper, inspection || localRead || browserRead);
-  if (replay) return block(replay);
+  if (replay)
+    return {
+      reason: replay + ' Use a different, read-only route; do not probe the same restriction again.',
+      detour: 'replay',
+    };
   if (
     s.workflow?.tasks.find((t) => t.id === s.workflow.active)?.recheck &&
     !inspection &&
     !browsing &&
     !wrapper &&
     !(name === 'bash' && searchOnly(input.command)) &&
-    !localBrowserAllowed(local, localPages, cwd)
+    !workspacePage
   )
     return block(
       'Recheck existing work first. Inspect relevant files or run an isolated check. Report working with evidence and the unmet condition before implementing or running a normal test.',
