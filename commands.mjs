@@ -1,0 +1,111 @@
+import { start, resume, userText } from './core.mjs';
+import { newDesign, designSources, referencedSources } from './design.mjs';
+import { initWorkflow, resumeWorkflow } from './workflow.mjs';
+import { webMode } from './web.mjs';
+import { amendGoal, retireIsolatedHold } from './steering.mjs';
+import { addRequirements, inferRequirements, localPath, unresolved } from './verification.mjs';
+import { current, refreshEvidence } from './evidence.mjs';
+import { record } from './ledger.mjs';
+
+export function begin(cmd, text, cwd, rev) {
+  let n = null,
+    m = null,
+    webOnly = false;
+  const sources = [];
+  while (text.startsWith('--')) {
+    const src = text.match(/^--from=(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+|$)/);
+    if (src) {
+      sources.push(src[1] || src[2] || src[3]);
+      text = text.slice(src[0].length);
+      continue;
+    }
+    if (/^--web-only(?:\s|$)/.test(text)) {
+      if (cmd === 'design') throw Error('Design mode uses workspace sources, not --web-only.');
+      webOnly = true;
+      text = text.replace(/^--web-only\s*/, '');
+      continue;
+    }
+    const a = text.match(/^--(iterations|minutes)=(\d+(?:\.\d+)?)(?:\s+|$)/);
+    if (!a) throw Error('Expected --iterations=N or --minutes=M');
+    text = text.slice(a[0].length);
+    if (a[1] === 'iterations') n = Number(a[2]);
+    else m = Number(a[2]);
+  }
+  if (cmd === 'design' && !text.trim()) throw Error('Usage: /loop design [--from=FILE] <idea>');
+  const next = {
+    ...start(text, n, m, cwd, cmd === 'design' || webOnly || webMode({ goal: text })),
+    webOnly,
+    rev,
+  };
+  if (cmd === 'design') {
+    next.design = newDesign(cwd, [...sources, ...referencedSources(text)]);
+    next.next = 'Draft the specification, not the implementation.';
+  } else next.workflow = initWorkflow(next, cwd, sources);
+  return next;
+}
+// Validate revisions against a copy. A bad source or invalid flag cannot partially
+// mutate the live state or silently change the operator's time/iteration budget.
+export function revise(state, text, cwd, retryBlocked = false) {
+  const note = userText(text, 'clarification'),
+    s = structuredClone(state);
+  amendGoal(s, note, cwd);
+  if (s.lastIntent !== 'question') {
+    const activeRefs = note
+      .split(/(?<=[.!?;])\s+|\n+/)
+      .filter((v) => !/(?:do not|don't|never|cancel|skip)\b/i.test(v))
+      .join('\n');
+    if (s.design) {
+      const required = [...s.design.sources, ...referencedSources(activeRefs)].filter(
+        (file) => !s.forbiddenPaths?.includes(localPath(file, cwd)),
+      );
+      s.design.sources = designSources(cwd, required);
+      if (s.design.stage === 'revise') s.design.stage = 'review';
+    }
+    resumeWorkflow(s, activeRefs, cwd, retryBlocked);
+  }
+  retireIsolatedHold(s);
+  return s;
+}
+export function continueRun(state, text, cwd) {
+  if (!state) throw Error('Nothing to resume');
+  let s = structuredClone(state);
+  const uncap = /^--until-done(?:\s|$)/.test(text);
+  if (uncap) text = text.slice(12).trimStart();
+  if (text.startsWith('--')) throw Error('Use /loop resume with no recovery flag.');
+  if (uncap && s.phase === 'paused') {
+    s.max = null;
+    s.left = null;
+  }
+  resume(s);
+  delete s.retry;
+  delete s.contextPressure;
+  delete s.healAttempts;
+  delete s.recoveryFailures;
+  if (!s.design && !s.requirements && !webMode(s))
+    addRequirements(
+      s,
+      [s.goal, ...(s.clarifications || [])].flatMap(inferRequirements).filter((v) => localPath(v.path, cwd)),
+      cwd,
+    );
+  if (text) s = revise(s, text, cwd, true);
+  else resumeWorkflow(s, '', cwd);
+  retireIsolatedHold(s);
+  refreshEvidence(s, cwd);
+  for (const item of s.requirements || []) if (!item.versions || !current(item, cwd)) item.proof = null;
+  if (s.pendingEffects?.opaque) s.interruptedOpaque = true;
+  s.keepOnResume = !!(!s.design && !webMode(s) && s.pendingEffects?.paths?.length);
+  if (
+    s.keepOnResume &&
+    s.pendingEffects.review &&
+    s.pendingEffects.signatures?.['path:' + s.pendingEffects.review]
+  ) {
+    delete s.pendingEffects.review;
+    delete s.pendingEffects.reviewCause;
+  }
+  s.needsInspection = unresolved(s) || s.inFlight !== false || !!s.needsInspection;
+  if (!s.needsInspection)
+    s.next = s.next.replace(/^Inspect the effects of the last step BEFORE retrying\. /, '');
+  if (s.needsInspection) s.reportRepair = false;
+  record(s, 'resumed', { revision: s.goalVersion || 0 });
+  return s;
+}

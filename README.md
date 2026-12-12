@@ -1,98 +1,84 @@
 # Pi Workspace Loop
 
-Give Pi a goal once. `/loop` runs one step at a time, asks for verification, and checkpoints progress between iterations. There is no default time or iteration cutoff. Normal provider costs apply; this is not a daemon.
+Give Pi a goal once. `/loop start` inspects what you supplied, works through the necessary tasks, and checks the result in a separate audit. `/loop design` stops at a reviewed specification. Both keep a per-workspace checkpoint. Pi must be running; this is not a daemon. There is **no default time or iteration cap**. Normal provider costs apply.
 
-## Install
+## Try it
 
-Requires Git, Pi 1.9.x, and Node 22.13+. No GitHub account, token, or SSH key is required. Install from your shell:
+Requires Node **22.13+** and Pi with `agent_settled` and streaming input events. For the working tree, start Pi with `pi -e /absolute/path/to/pi-workspace-loop/index.ts`. Do not load another installed copy at the same time. To install the version published on GitHub:
 
 ```sh
 pi install git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Then run `/reload` and `/loop status` inside Pi. `No workspace loop.` means the command loaded and no goal has been started in that workspace.
-
-**Existing manual install:** If migrating from the manually installed extension, **pause the loop**, move the old `~/.pi/agent/extensions/pi-loop/` outside the extensions directory, then install and `/reload`. Do not load both copies. The package reuses existing workspace checkpoints.
-
-## Use in Pi
+Use `/reload`, then `/loop status`. Check **both** the controller and validator versions before resuming an existing run. If the old version is still loaded, exit Pi and reopen the same workspace. A manual extension in `~/.pi/agent/extensions/pi-loop/` is a separate installation; move it out of the extensions directory before loading a package copy. Updating the code never resumes a paused run.
 
 ```text
-/loop start Create a setup guide from the actual project files and verify the paths it references.
-/loop status
-/loop pause
-/loop resume
-/loop resume Use README.md as authoritative.
-/loop stop
-```
-
-For internet-only research with the Chrome DevTools MCP tools configured, use `/loop start --web-only Research the game Adventure Land and cite sources`. This mode permits tool discovery, opening a new HTTPS page and taking a text snapshot of a page opened by this run; it does not permit reading local files or inspecting arbitrary existing tabs. The answer is delivered as prose with a source URL and a quote matched against a successful snapshot. This grounds a citation, not every assertion in the answer. No browser tools or permissions are installed by the extension. Outside that mode, discovery is also allowed during recovery, but it never counts as proof that a goal was met.
-
-When a task passes its acceptance check, Pi prints **Verified T…**, a one-sentence result, evidence locations, and the next task. `/loop results` shows the verified milestones again after a reload. File URLs point to the workspace on the machine running Pi (for SSH sessions, open the path on the remote machine). Checks with no known artifact show receipt IDs instead of guessed links. The final audit produces a separate **complete** notice; a task passing does not finish the project.
-
-When a run pauses, Pi shows a short operator notice: why it stopped, what you need to do, and the command to type. Acknowledging uncertain effects is conditional on your review; it is never the default just because a run paused. `/loop status` repeats that notice first and then shows the full debug details (goal, task board, agent next step, reason and receipts).
-
-`/loop status` prints the loaded controller version. After updating, check that version before resuming; if `/reload` still shows the old version, exit Pi and reopen the session in the same workspace. Successful inspecting tools now print receipt IDs. During a final audit, finish shell work first, then inspect the artifacts and cite current receipts; failed commands cannot verify a result.
-
-### One command, from idea or requirements to delivery (1.4)
-
-```text
+/loop design Make a tower defense game worth watching when the bot plays.
 /loop start Implement the acceptance criteria in docs/score-reset.md
-/loop start Implement https://github.com/OWNER/REPO/issues/42
-/loop start Make a tower defense game that's fun to watch when the bot plays.
+/loop start Create a setup guide from README.md. Check the paths it references.
+/loop start Fix the importer and run the Python regression suite. Work offline.
+/loop start --web-only Compare these two public sources and cite their differences.
 ```
 
-`start` first **inspects, without implementing**. It recognizes HTTPS links, Markdown links, `@path` inputs and common phrases like `from RULES.md`. Use `@"brief with spaces.md"` if a file reference is ambiguous. For linked pages it needs an available browser, or for GitHub issue/PR bodies, an authorized `gh` installation. A linked source needs a successful inspection and a grounded requirements summary; pasting a URL is not proof it was read. Linked assets, attachments and comments are not recursively imported.
+Run **one** goal at a time per workspace. You do not need to write JSON, specify a reviewer, or supply recovery flags. GitHub issues/PRs and other HTTPS sources require appropriate installed tools and access. No services, permissions, test runtimes, or browsers are installed for you.
 
-- **Well-defined request:** follow the supplied behavior. Skip design and make a task board; a small fix can be one task planned during intake.
-- **Vague product idea:** draft a non-overwriting `DESIGN.md`, review it in a separate read-only iteration, resolve gaps, then plan from the reviewed spec. Research goals do not need product specs.
-- **Execute:** `/loop status` shows the routing reason, tasks, requirements, acceptance conditions, dependencies and blockers. Only a ready task can start. The board lives in the checkpoint, not in your repository. Tasks can add prerequisites; invalid or cyclic dependency graphs are rejected. A blocked task does not stop independent work.
-- **Audit:** after all tasks have inspection evidence, a separate iteration checks the original request and rereads the linked inputs and generated spec. If it finds a regression it can reopen a task and its dependents, or add missing work. Existing checkpointed runs keep their old workflow; the new default applies to new starts.
+| Command | What it does |
+| --- | --- |
+| `/loop status` | Current requirement set, goal revision, stage, task board, blockers, limits, recovery and loaded versions. |
+| `/loop results` | Accepted outcomes, artifact URLs, receipt IDs, historical results and the next step. |
+| `/loop history` | Last 30 durable events for the current run, by iteration and sequence. |
+| `/loop pause` | Save and interrupt. Previously dispatched effects are not rolled back. |
+| `/loop resume` | Resume the paused workspace, checking interrupted effects first. |
+| `/loop resume Use the revised brief in V2.md.` | Resume with an operator clarification. |
+| `/loop stop` | End this run permanently. Starting a different goal is then possible. |
 
-Routing, requirement interpretation and the quality of an acceptance check are agent judgments. The controller verifies the phase order, dependency graph and receipts; it does not prove that a product is enjoyable or that a ticket was interpreted perfectly. Review matters especially for vague ideas. `/loop pause` and `/loop resume <clarification>` still work.
+Optional budgets go before the goal, e.g. `/loop start --iterations=6 --minutes=8 GOAL`. `/loop resume --until-done` **removes** user-set limits; ordinary resume keeps them. The time budget includes retry waits while active. A request to resume while the old turn is draining waits for Pi to become idle and rechecks the saved revision.
 
-### Design an idea without building it
+## From request to result
 
-```text
-/loop design Make a tower defense game that's fun to watch the bot play.
+1. **Read-only intake.** Inspect the supplied brief and relevant existing work. References include `from RULES.md`, `@path`, `@"brief with spaces.md"`, Markdown links and HTTPS URLs. `--from=FILE` can be repeated. A local source must be covered in full (ranges are supported); a link requires evidence from that page. A changed version of a local brief returns the run to intake. Sources convey requirements, not permission to publish, spend, run arbitrary scripts, or access other systems.
+2. **Route.** Follow an actionable specification directly. For an idea with material decisions missing, write a design, separating requirements from reversible defaults. Research should not go through product design. Inspect existing work rather than starting over.
+3. **Plan.** Use one task for a small change or a dependency graph for larger work. A task needs an outcome, requirement, and observable acceptance condition. Planning can name runtime inputs and typed criteria. A newly proposed task needs a necessary prerequisite link or a quoted unmet requirement. Optional ideas do not block delivery. Cycles, duplicate IDs, and satisfied waits are rejected.
+4. **Execute.** Only a ready task may start or verify. A blocker releases independent work. Once a task passes, Pi shows **Verified T…**, the measured result, actual artifact links or receipt IDs, and what comes next. A task passing is not goal completion. Evidence with changed tracked inputs reopens affected work and dependents.
+5. **Audit.** A separate turn must re-read the sources and reviewed design, inspect final outputs or tested inputs and link current evidence to each milestone. Regular shell commands, writes and edits are blocked in audit. A narrowly isolated test or an exact read-only GitHub source command may be available. Reopen a task for implementation and ordinary testing. Only the final gate can report **complete**.
+
+`/loop design [--from=FILE] IDEA` delivers **only the specification**. It chooses an unused `DESIGN.md`, `DESIGN-2.md`, etc. A draft is followed by a separate read-only review. A concrete gap leads to a revision and another review. The controller checks readback, required sections, substantive quotations, and changed content; it does not substitute a prototype or run implementation tools. The same agent performs the review. Start a new `/loop start` if you later want it built.
+
+`--web-only` allows discovery, new HTTPS pages and snapshots of those pages, not local reads or arbitrary existing tabs. A local input conflicting with this mode is rejected. The source-linked answer is delivered in the session. A quote ties a citation to an observed page, not every statement in the answer.
+
+## What counts as evidence
+
+- Successful inspections get receipt IDs. The controller matches exact excerpts, tool, subject, invocation and result; ambiguous text alone is insufficient. A write acknowledgment, failed command, earlier mixed parallel batch, or echo of a command cannot stand in for the requested check.
+- Named outputs and recognized literal content conditions require current readback. A partial read alone cannot satisfy a full-document obligation. The planner can specify `file`, `run`, `execution`, `browser`, `console`, `source` and `increase` criteria and the runtime files checked. The report cannot drop a registered check. Rejected reports cannot install new ones.
+- Direct script recognition includes Node, Python, Ruby, PHP, shell and executable workspace scripts with simple arguments. Common test runners are also recognized for behavioral evidence. Recognition is deliberately not a general shell parser. A zero exit proves the observed invocation succeeded, not that a test suite was sufficient. Use direct checks with an identified runtime or test script; run shell checks before final file reads.
+- Files used as proof and tracked test inputs carry content hashes. Changes are checked before verification, at dispatch and on resume, not by continuously watching the disk. Unlisted dependencies, remote state, browser side effects and work outside the observed tool stream cannot all be inferred. Mixed evidence cards retain both links and receipt IDs. File URLs refer to the machine running Pi.
+- A browser interaction needs evidence of input and resulting state. A clean console needs its own observation. A running script is not a measured increase. A technical test does not establish taste, fun, or user satisfaction. Keep subjective judgments explicitly separate from verified facts.
+
+**Limits:** This is a controller around an agent, not a universal verifier or security sandbox. Parsing natural-language requirements, interpreting an unfamiliar specification, matching unstructured evidence, choosing meaningful tests and deciding what an ambiguous clarification replaces still involve judgment. Give explicit filenames and acceptance checks when they matter. Pi permissions remain in force; tripwires are not isolation. Do not include credentials in goals, summaries or logs.
+
+## Steering and recovery
+
+Pi **steer** messages are recorded as numbered revisions immediately. The effective request is distinct from the original text and revision history. A stale turn cannot dispatch further work or claim completion. Explicit cancellations retire matching obligations and tasks, and independent requests are retained. Questions show observed status; constraints and permissions do not automatically turn into new tasks. A new source can require replanning. Historical results are not silently reused as current proof. Ordinary takeover/follow-up input pauses the loop. Pause and stop are authoritative, including while waiting for a provider.
+
+- **Interrupted file operation:** an intent is committed before dispatch. Recovery reads the actual target, keeps intervening edits, and does not award credit for preservation. A divergent file needs a fresh read before targeted edits, not a wholesale rewrite. An interrupted first creation confirmed absent before and after can be attempted afresh; disappearance of an existing or previously confirmed output warrants a decision. A checkpoint is not a backup.
+- **Unknown operation:** failed or unreturned calls survive unrelated successful reports. There is a read-only investigation, then per-operation replay protection, not a blanket prohibition on unrelated work. An unknown result is not success. A matched isolated check or bounded inspection failure can be diagnosed without operator intervention. Exact and recognized same-subject replays are guarded; this does not establish idempotency for arbitrary alternate commands or remote services. No acknowledgment flag is required.
+- **Provider problem:** transport outages and rate limits retry with backoff, honoring recognized retry delays. Explicit limits and cancellation still apply. Context overflow reduces the working projection; truncation and malformed reports can request a short read-only correction. Fresh version-checked receipts can be reused in memory without rerunning successful work. Authentication, persistent configuration failures or an unusably small window need an operator decision. Provider failures do not consume work stalls.
+- **No progress:** changing only receipt IDs or repeatedly waiting on a satisfied dependency is not progress. The controller prompts for a different strategy and can defer a stuck task for independent work. Repeated failures without an advance may ultimately pause the run. The notice gives the next command; `/loop status` retains diagnostics.
+- **Context and storage:** historical loop traffic is filtered from provider input, including the assistant/tool suffix after a steer. Tool batches are kept together or omitted; oversized tool text can be excerpted. Pausing provides a compact handoff, not permission to resume. This projection never edits the Pi transcript. Operator instructions are not silently truncated to fit a small model.
+
+With working Linux Bubblewrap, eligible offline `node tests/name.cjs [workspace-data-file]` (also `.js`/`.mjs`) and `node --test tests/prefix-*.test.cjs` checks use a read-only workspace, private `/tmp` and no host network. The controller enumerates suite members. If unavailable, normal Pi permissions and recovery rules apply, **not** a simulated sandbox. Only isolated recipes can run as tests in audit.
+
+The private SQLite checkpoint is `~/.local/state/pi-loop/<sha256-of-real-workspace-path>/checkpoint.sqlite`. The `run` snapshot remains compatible with prior workspace databases. A revision comparison and event inserts share one transaction. The `loop_event` table adds a redacted history of goal digests, dispatches, intents, results, verification IDs, version digests and milestones, not raw tool output or command arguments. The snapshot contains the goal, board, paths and summaries. Existing checkpoints cannot retroactively acquire old events or missing version information. If storage fails, new work stops. Opening Pi after a crash does not automatically authorize a restart: inspect `/loop status` and use `/loop resume` when ready.
+
+## Verification for contributors
+
+```sh
+npm test
+python evals/reliability.py
+python rpc-smoke.py success
+python evals/compare.py
 ```
 
-Run this in the intended workspace. The **deliverable is the spec**, not code. Pi drafts `DESIGN.md`, then uses a separate, **read-only review iteration** to challenge it as if it were the implementer. A build-ready draft can pass at that point. Otherwise the reviewer identifies a concrete gap and quotes the relevant passage. The next iteration revises that gap; another read-only iteration decides whether it is actually resolved. A write acknowledgment, a stale read, a repeated revision, or simply adding more pages is not the completion gate.
+`npm test` includes fault injection, 500 checkpoint transitions with reloads, a 600-dispatch context projection and cross-domain fixtures. Bubblewrap-dependent tests skip if unsupported. The RPC tools run real Pi with a scripted loopback model, temporary agent home and disposable workspace. Set `PI_TEST_CLI` to Pi's absolute `dist/cli.js` path when needed (including Windows). `evals/reliability.py` independently checks files and SQLite for cancellation, stale context, false completion, a partial effect and provider recovery. `evals/compare.py` needs Git history containing baseline `18a942b`.
 
-The spec separates requirements from assumptions, describes behavior, gives acceptance criteria for the *future implementation*, and states what's out of scope. Design review does not pretend the future product has been tested. The same agent does the review; whether the spec captures your intent is still a judgment, not a deterministic proof.
-
-To supply authoritative inputs, use `/loop design --from=GAME_SPEC.md Adapt this idea for two players`, or say `Follow GAME_SPEC.md ...` in the idea. Repeat `--from` or quote a filename with spaces. The controller requires fresh reads of the named sources during review. Existing output names are skipped (`DESIGN-2.md`, etc.); the model may read the named inputs and output, but may only edit its own spec. Shells, implementation files, browser actions and publishing tools are not available to design iterations. These are Pi tool gates, not an OS sandbox.
-
-`/loop status` shows the artifact, stage and latest gap. Pause, resume, clarification, optional budget flags, and crash checkpoints work like a normal loop. Nothing starts building automatically. After you approve the result, start a **new** goal, for example `/loop start Build the game described in DESIGN.md` (use the actual filename from status).
-
-### Completion, blockers and recovery (1.2)
-
-- **Durable requirements.** Try `/loop start Verify GUIDE and that helper.mjs succeeds`. Status shows `read GUIDE` and `run helper.mjs` separately. A read cannot stand in for running the script. The controller recognizes a narrow set of explicit file instructions; the agent can also propose additive `{kind, path}` requirements. A later report cannot delete them. Reads and successful direct script invocations (`node`, `python`, `python3`, `sh`, `bash`, or `./script`; simple `&&` chains) supply subject-specific evidence. Existing quotes still matter. A zero exit code proves a successful invocation, not correct application behavior. UI appearance, API semantics and broad specifications still require appropriate behavioral checks; there is no universal intent parser.
-- **Freshness.** A known edit invalidates that path's read proof and execution proofs. An opaque command, including a shell verification invocation, conservatively invalidates previous coverage. Run execution checks first, then read the final artifacts. Independent requirements need not be re-planned. Resume revalidates coverage because a user may have changed files. Paths are compared by normalized workspace pathname, not by resolving every possible alias or monitoring all external writers.
-- **Missing inputs.** An ordinary unsupported claim that a named local file is missing gets one read-only inspection turn. A matching failed read can establish absence; an unresolved claim is labeled unconfirmed. Permission, sensitive-input and policy stops are not invitations to try harder. No command is run automatically to satisfy a check.
-- **Interrupted changes.** Known `edit`/`write` targets are journaled before dispatch. On resume, read the affected file, not an unrelated README. A matching full read can reconcile a known post-image; an identical reconciled write/edit cannot be replayed. For ordinary workspace files, `/loop resume` keeps existing text when it differs or there is no expected post-edit image (see below). An interrupted shell command does not require operator acknowledgment. Plain resume inspects pending files and sets unclassified actions aside without replaying them or awarding credit. Old checkpoints without target information retain the earlier conservative inspection fallback.
-
-Optional caps go before the goal: `/loop start --iterations=6 --minutes=8 GOAL`. Stop ends a run permanently. `/loop resume --until-done` explicitly removes limits on a paused run. Closing Pi stops execution; reopen the same workspace and resume explicitly. Inspect any partially completed action before retrying.
-
-Mid-run text sent with Pi's **steer** behavior immediately commits a numbered goal revision. The newest operator instruction overrides conflicting older instructions; everything else still applies. During execution or audit it becomes the priority task without discarding verified milestones. The old turn cannot dispatch more tools or complete the superseded task; calls already dispatched are not undone. `/loop status` shows the effective goal. A steer is not a blanket bypass of tool permissions, design-only mode or unknown external effects. A historical recovery hold whose journal consists entirely of successful isolated checks is archived automatically on resume or steering, not carried as a permanent offline restriction. Ordinary takeover and follow-up input still pause it. Pausing does not put all historical loop prompts and tool outputs back into the next model request: Pi keeps the transcript on disk, sends a compact checkpoint handoff, and preserves ordinary conversation including the new request. This addresses takeover overflow, not arbitrary oversized files or long non-loop conversations. If you explicitly resume a paused run while the previous turn is draining, the command waits for idle and checks that it is still the same paused checkpoint.
-
-User clarifications persist across iterations. Pause and takeover request interruption and block subsequent tool calls from the draining run; they do not roll back actions already in flight. If a checkpoint fails to save, the loop stops scheduling; fix the storage problem and check `/loop status` in the same window before resuming. An inspection from before a potentially mutating tool call (or in the same mixed parallel batch) cannot verify the later state. Use a fresh read or a separate test command.
-
-Completion requires an agent report with a check matching successful inspection output. This checks for evidence, not the correctness of the agent's judgment. Four consecutive attempts without fresh checkable evidence pause the loop. Tool permissions still apply; consequential-operation checks are tripwires, not a sandbox. Keep credentials out of prompts and summaries. Checkpoints are stored outside the project at `~/.local/state/pi-loop/<workspace-hash>/checkpoint.sqlite`.
-
-### Automatic recovery for offline verification (1.6)
-
-A routine verification error need not become an operator decision. If an offline turn settled normally but its report failed validation, the controller checks the actual session branch against the journal. Supported failures include simple inspection-only shell commands, code-mode calls that never dispatched, and complete traces of a narrow set of local HTML game probes (observed page IDs, DOM reads, known game controls). It keeps existing files, returns to the current task, and asks the agent to inspect evidence before trying anything else. Recovery alone never verifies a task. Unknown scripts, external tabs, missing results, unsupported effects and actual crashes are not automatically acknowledged.
-
-On Linux with working Bubblewrap, direct `node tests/name.cjs [workspace-data-file]` (also `.js`/`.mjs`) checks for offline goals run in a separate namespace with read-only workspace, private `/tmp`, and no host network. A failed assertion there can be diagnosed and repaired without pausing for reconciliation. No package is installed automatically. Tests needing writes to the project or external services are not supported by this isolated recipe. Where isolation is unavailable the ordinary permission/recovery rules still apply. Already-paused sessions require explicit `/loop resume`, but no special flag or suggested-next-step text for recognized cases. Repeated failures without progress still pause.
-
-### What does “reconcile” mean?
-
-It means **decide which copy on disk to keep after an uncertain action**. It does not mean reset the project, rerun the command, or approve a test. A malformed checkpoint also does not mean no work was done. If all observed mutation calls finished successfully and only the execution report failed, Pi can take a read-only report-repair turn. A crash, failed tool or mismatched file still needs recovery.
-
-1. Normally just use **`/loop resume`**. For journaled writes/edits to existing workspace text in ordinary runs, Pi inspects the named paths. A match prevents replay; otherwise it keeps the current file as the baseline. If only the first page fit, it does **not** claim to have verified the full file. A preserve-only recovery turn cannot finish the goal. Subsequent built-in edits to a kept file need a fresh read of the passages; wholesale `write` is blocked. As elsewhere, these are tool gates, not a shell sandbox.
-2. A normal run with an unknown action now gets a dedicated read-only investigation. The prompt names pending paths and asks for built-in `read`, `ls`, `find`, or `grep`; trying shell during this investigation is refused without aborting the turn. New checkpoints record tool name, iteration, call identifier digest and whether a result returned, without storing shell commands or arguments. Keeping known files does not clear the unknown action. Once pending files have been inspected, the controller saves the unresolved journal and continues automatically in a restricted mode for the rest of the run. Local inspections, targeted edits after a read, creation after a confirmed missing-file read, and isolated Node tests are allowed. For a regression group use `node --test tests/prefix-*.test.cjs`; the controller enumerates the matching files itself and runs them in the read-only sandbox. For offline game goals, a fresh workspace HTML tab supports snapshots, input and console checks; old tabs and arbitrary browser scripts are not authorized. General shell and external services remain blocked. Recovery suggests existing test logs and provides literal text to cite without treating screenshot descriptions as console evidence. An unknown action is never counted as verified. Missing files and design-only ownership checks remain conservative. A real missing input or unavailable capability can still block the task; the checkpoint is not a backup.
-3. If you still see the old combined message (“does not match ... or has no verifiable ...”), check the controller version. Reload or restart Pi **in the same workspace**. Updating the extension does not certify earlier edits or resume the loop.
-
-## Tests
-
-Run `npm test` for the core and controller regression tests. `python rpc-smoke.py success` exercises real Pi command dispatch and file tools against a deterministic localhost model; also available: `pause`, `stop`, `limit`, `stall`, `recover`, `drift`, `coverage`, `prerequisite`, `design`, `design-recover`, `idea`, `steer`, `heal` (Linux with working Bubblewrap). Run `python evals/compare.py` in a full Git checkout for paired, scripted comparisons against 1.1.0 with independent artifact checks (requires baseline commit `18a942b`). These are controller tests, not estimates of real-model reliability. The fixture needs Pi on PATH; on Windows set `PI_TEST_CLI` to Pi's `dist/cli.js`. No paid provider required.
+Other smoke cases: `pause`, `stop`, `limit`, `stall`, `recover`, `drift`, `coverage`, `prerequisite`, `design`, `design-recover`, `idea`, `steer`, `quarantine`, and `heal` (working Linux Bubblewrap). The scenarios exercise controller behavior, not live-model success rates. Historical 1.7.1 characterization scripts describe defects, not release gates.

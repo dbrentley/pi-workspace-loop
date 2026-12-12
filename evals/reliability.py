@@ -1,0 +1,188 @@
+"""Real Pi RPC with a loopback model and independent disk/SQLite assertions.
+No user workspace, provider account, or live run is used. Set PI_TEST_CLI on Windows.
+"""
+import http.server
+import json
+import os
+from pathlib import Path
+import queue
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+
+EXTENSION = Path(__file__).resolve().parents[1] / 'index.ts'
+RULE = 'The saved calendar.txt must contain July.'
+NOTE = 'The note is readable.'
+CANCEL = 'Cancel the original calendar task. Do not create calendar.txt. Inspect the existing notes instead.'
+TAIL = 'SUPERSEDED_' + 'x' * 8192
+TASK = dict(id='T1', outcome='Create calendar.txt', requirement=RULE,
+            acceptance='Open calendar.txt and find July.', dependsOn=[])
+
+
+def state(root):
+    path, = (root / '.local/state/pi-loop').glob('*/checkpoint.sqlite')
+    db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
+    try:
+        s = json.loads(db.execute('SELECT data FROM run WHERE id=1').fetchone()[0])
+        history = [(kind, json.loads(data)) for kind, data in db.execute('SELECT kind,data FROM loop_event ORDER BY seq')]
+        return s, history
+    finally:
+        db.close()
+
+
+class Model(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        msgs = json.loads(self.rfile.read(int(self.headers['Content-Length'])))['messages']
+        server = self.server
+        s, history = state(server.root)
+        i, stage = s['i'], s['workflow']['stage']
+        count = server.counts.get(i, 0)
+        server.counts[i] = count + 1
+        case = server.case
+        checks = [dict(tool='read', match=NOTE, note='Read notes.txt')]
+        step = dict(blocked='Unexpected request')
+        if case == 'transport' and i == 1:
+            self.send_response(503)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{"error":{"message":"Service unavailable"}}')
+            return
+        if stage == 'intake':
+            step = (dict(route='specified', reason='Defined output', tasks=[TASK],
+                         sources=[dict(id='S1', summary=RULE, match=RULE)]) if count else ('read', {'path': 'RULES.md'}))
+        elif case == 'steer' and i == 2:
+            if not s.get('goalVersion'):
+                server.pi.stdin.write(json.dumps({'type': 'steer', 'message': CANCEL}) + '\n')
+                server.pi.stdin.flush()
+                time.sleep(.35)
+                step = 'Finishing the prior turn.'
+            else:
+                step = TAIL
+                server.sent_tail = True
+        elif case == 'steer':
+            server.leak |= TAIL in json.dumps(msgs)
+            server.stale |= 'CURRENT TASK T1: Create calendar.txt' in json.dumps(msgs)
+            if stage == 'audit':
+                step = [('read', {'path': 'RULES.md'}), ('read', {'path': 'notes.txt'}),
+                        dict(state='done', action='Inspected existing notes, did not create the calendar', checks=checks)][min(count, 2)]
+            else:
+                step = (dict(task='T2', taskResult='verified', action='Inspected existing notes', checks=checks)
+                        if count else ('read', {'path': 'notes.txt'}))
+        elif case == 'transport':
+            if stage == 'execute':
+                step = [('write', {'path': 'calendar.txt', 'content': 'July'}), ('read', {'path': 'calendar.txt'}),
+                        dict(task='T1', taskResult='verified', action='Saved calendar', checks=[dict(tool='read', match='July', note='Read calendar')])][min(count, 2)]
+            else:
+                step = [('read', {'path': 'RULES.md'}), ('read', {'path': 'calendar.txt'}),
+                        dict(state='done', action='Checked saved value', checks=[dict(tool='read', match='July', note='Read calendar')])][min(count, 2)]
+                if isinstance(step, dict):
+                    import re
+                    step['checks'][0]['id'] = re.search(r'Loop receipt (\w+)', str(msgs[-1]))[1]
+        elif case in ('partial', 'mandatory') and i == 2:
+            step = [('bash', {'command': 'node check.cjs'}), ('read', {'path': 'notes.txt'}),
+                    dict(task='T1', taskResult='working', action='Read notes', remaining='Verify calendar', checks=checks)][min(count, 2)]
+        elif 'READ-ONLY RECOVERY' in str(msgs):
+            step = 'Unknown effects, do not repeat.' if count else ('read', {'path': 'partial.txt'})
+        elif stage == 'execute':
+            step = (dict(task='T1', taskResult='verified', action='Calendar saved', checks=checks)
+                    if count else ('read', {'path': 'notes.txt'}))
+        else:
+            step = (dict(state='done', action='Calendar delivered', checks=[dict(tool='read', match=RULE, note='Read rules')])
+                    if count else ('read', {'path': 'RULES.md'}))
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+
+        def chunk(delta, finish=None):
+            payload = dict(id='chatcmpl-fixture', model='fixture', object='chat.completion.chunk', created=1,
+                           choices=[dict(index=0, delta=delta, finish_reason=finish)])
+            self.wfile.write(('data: ' + json.dumps(payload) + '\n\n').encode())
+
+        chunk({'role': 'assistant'})
+        if isinstance(step, tuple):
+            name, args = step
+            call = dict(index=0, id=f'fixture{i}_{count}', type='function', function=dict(name=name, arguments=json.dumps(args)))
+            chunk({'tool_calls': [call]})
+            chunk({}, 'tool_calls')
+        else:
+            chunk({'content': step if isinstance(step, str) else json.dumps(step)})
+            chunk({}, 'stop')
+        self.wfile.write(b'data: [DONE]\n\n')
+
+
+def run(case):
+    with tempfile.TemporaryDirectory(prefix='loop-reliability-') as tmp, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Model) as server:
+        root = server.root = Path(tmp)
+        server.case, server.counts = case, {}
+        server.leak = server.stale = server.sent_tail = False
+        project, cfg = root / 'workspace', root / 'agent'
+        project.mkdir()
+        cfg.mkdir()
+        (project / 'RULES.md').write_text(RULE)
+        (project / 'notes.txt').write_text(NOTE)
+        (project / 'check.cjs').write_text("require('node:fs').appendFileSync('partial.txt','attempted');process.exit(7)")
+        provider = dict(baseUrl=f'http://127.0.0.1:{server.server_port}/v1', api='openai-completions', apiKey='fixture',
+                        models=[dict(id='fixture', name='fixture', contextWindow=64000, maxTokens=4096)])
+        (cfg / 'models.json').write_text(json.dumps({'providers': {'fixture': provider}}))
+        (cfg / 'settings.json').write_text(json.dumps({'retry': {'enabled': False}}))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cli = ['node', os.environ['PI_TEST_CLI']] if 'PI_TEST_CLI' in os.environ else ['pi']
+        command = cli + ['--agent-dir', str(cfg), '--offline', '--no-mcp', '--no-skills', '--no-context-files',
+                         '--no-session', '--mode', 'rpc', '--provider', 'fixture', '--model', 'fixture',
+                         '--tools', 'read,bash,write', '-e', str(EXTENSION)]
+        env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PI_SKIP_VERSION_CHECK='1')
+        with subprocess.Popen(command, cwd=project, env=env, text=True, encoding='utf-8',
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as pi:
+            server.pi = pi
+            events = queue.Queue()
+
+            def watch():
+                for line in pi.stdout:
+                    events.put(json.loads(line))
+            threading.Thread(target=watch, daemon=True).start()
+            try:
+                goal = '/loop start --iterations=6 Create calendar.txt from RULES.md.'
+                if case == 'mandatory':
+                    goal += ' Run check.cjs.'
+                pi.stdin.write(json.dumps({'type': 'prompt', 'message': goal}) + '\n')
+                pi.stdin.flush()
+                deadline = time.monotonic() + 45
+                while time.monotonic() < deadline:
+                    msg = events.get(timeout=15).get('message')
+                    if isinstance(msg, str) and msg.startswith(('complete:', 'paused:')):
+                        break
+                else:
+                    raise RuntimeError('No terminal status')
+                s, log = state(root)
+                calendar = project / 'calendar.txt'
+                if case == 'steer':
+                    assert not calendar.exists() and not server.stale and not server.leak and server.sent_tail
+                    assert s['goalVersion'] == 1 and s['phase'] == 'complete', (msg, s['next'])
+                elif case == 'transport':
+                    assert s['phase'] == 'complete' and calendar.read_text() == 'July', (msg, s['next'])
+                    assert any(k == 'retry' for k, _ in log) and s['stalls'] == 0
+                else:
+                    assert not calendar.exists() and s['phase'] != 'complete'
+                    assert not any(k == 'verified' for k, _ in log), (msg, s['next'])
+                    if case in ('partial', 'mandatory'):
+                        assert (project / 'partial.txt').read_text() == 'attempted'
+                        assert s['quarantine']['journal']['operations'][0]['result'] == 'error'
+                        assert sum(k == 'intent' for k, _ in log) == 1
+                    if case == 'mandatory':
+                        assert any(r['kind'] == 'run' and not r['proof'] for r in s['requirements'])
+                print('PASS', case, s['phase'], 'iterations', s['i'], 'events', len(log), flush=True)
+            finally:
+                if pi.poll() is None:
+                    pi.terminate()
+                pi.wait(timeout=8)
+                server.shutdown()
+
+
+if __name__ == '__main__':
+    for name in ['steer', 'absent', 'partial', 'mandatory', 'transport']:
+        run(name)

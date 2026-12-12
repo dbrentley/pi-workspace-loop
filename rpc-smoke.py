@@ -1,5 +1,5 @@
 """Real Pi RPC lifecycle + tools, deterministic localhost model. No provider keys."""
-import http.server, json, os, pathlib, queue, subprocess, tempfile, threading, time, sys, signal
+import http.server, json, os, pathlib, queue, subprocess, tempfile, threading, time, sys, re
 CASE=sys.argv[1] if len(sys.argv)>1 else 'success'
 assert CASE in ('success','pause','stop','recover','drift','limit','stall','coverage','prerequisite','design','design-recover','idea','steer','heal','quarantine')
 recovered=False
@@ -24,8 +24,12 @@ class Model(http.server.BaseHTTPRequestHandler):
     p.stdin.write(json.dumps({'type':'steer','message':'Keep all setup instructions offline.'})+'\n');p.stdin.flush();time.sleep(.3)
    if prompt=='Keep all setup instructions offline.' or ('Keep all setup instructions offline.' in prompt and '[pi-loop ' not in prompt):intake=True
   task=dict(id='T1',outcome='Deliver requested artifact',requirement='Follow original request',acceptance='Check final artifact against its requirements',dependsOn=[])
+  if CASE in ('heal','quarantine'):task.update(inputs=['result.txt'],criteria=[{'kind':'execution'}])
   if intake or audit or plan:
    target='DESIGN.md' if plan else ('GUIDE' if CASE in ('coverage','prerequisite') else 'README.md'); excerpt='Run helper.mjs' if target=='GUIDE' else source
+   # The final audit must inspect the delivered artifact, not just the original brief.
+   output='result.txt' if CASE in ('idea','heal','quarantine') else 'SETUP.md'
+   output_text={'idea':'Watch the bot','heal':'fixed','quarantine':'fixed','drift':'User changed this file'}.get(CASE,source)
    if not after:
     chunk({'tool_calls':[{'index':0,'id':'fixture_read','type':'function','function':{'name':'read','arguments':json.dumps({'path':target})}}]});chunk({},'tool_calls')
    else:
@@ -33,7 +37,14 @@ class Model(http.server.BaseHTTPRequestHandler):
     if CASE=='coverage' and audit and 'write' not in STEPS:report=dict(reopen=['T1'],reason='Required helper execution is unverified')
     if CASE=='idea' and audit and 'DESIGN.md' in prompt and not any(m.get('tool_call_id')=='fixture_design' for m in msgs):
      chunk({'tool_calls':[{'index':0,'id':'fixture_design','type':'function','function':{'name':'read','arguments':json.dumps({'path':'DESIGN.md'})}}]});chunk({},'tool_calls')
-    else:chunk({'content':json.dumps(report)});chunk({},'stop')
+    elif audit and CASE not in ('coverage','prerequisite') and not any(m.get('tool_call_id')=='fixture_output' for m in msgs):
+     chunk({'tool_calls':[{'index':0,'id':'fixture_output','type':'function','function':{'name':'read','arguments':json.dumps({'path':output})}}]});chunk({},'tool_calls')
+    else:
+     if audit and CASE not in ('coverage','prerequisite'):
+      evidence=next(m for m in reversed(msgs) if m.get('tool_call_id')=='fixture_output')
+      receipt=re.search(r'Loop receipt ([0-9a-f]{16})',str(evidence['content']))
+      report['checks']=[dict(tool='read',id=receipt[1] if receipt else None,match=output_text,note='Audited actual delivered artifact')]
+     chunk({'content':json.dumps(report)});chunk({},'stop')
   elif CASE.startswith('design') or (CASE=='idea' and 'DESIGN ONLY' in prompt):
    spec='# Signal Keep\n## Requirements\nWatch the bot offline.\n## Assumptions\nOne map.\n## Behavior\nThe bot chooses a tower.\n## Acceptance criteria\nInspect one wave.\n## Out of scope\nMultiplayer.\n'; revised=spec.replace('The bot chooses a tower.','Show the purchase reason.'); file='DESIGN-2.md'; read=('read',{'path':file}); src=('read',{'path':'README.md'});
    steps=[('write',{'path':'index.html','content':'NOT ALLOWED'}),src,('write',{'path':file,'content':spec}),read,'DRAFT: Specifying the offline match.\nQUOTE: Watch the bot offline.',src,read,'GAP: Spectators cannot tell why a purchase happened.\nQUOTE: The bot chooses a tower.',read,('write',{'path':file,'content':revised}),read,'REVISED: Added a visible reason.\nQUOTE: Show the purchase reason.',src,read,'READY: Behaviors are specified for the offline implementation.\nQUOTE: Show the purchase reason.'];step=steps[len(STEPS)]
@@ -59,11 +70,13 @@ class Model(http.server.BaseHTTPRequestHandler):
    def terminal(state,action,checks,next='none'):
     return dict(state=state,scope='workspace',criteria='meet the user goal',plan='inspect and verify',action=action,next=next,checks=checks)
    guide=dict(tool='read',match='Run helper.mjs',note='read GUIDE'); run=dict(tool='bash',match='helper ok',note='executed helper')
-   actions=[('read',{'path':'GUIDE'}),terminal('done','Read only guide',[guide]),('bash',{'command':'node helper.mjs'}),('write',{'path':'helper.mjs','content':"console.log('helper ok')"}),('bash',{'command':'node helper.mjs'}),('read',{'path':'GUIDE'}),terminal('done','Verified both',[guide,run])] if CASE=='coverage' else [terminal('blocked','No inspection',[],'Need user to provide guide'),('read',{'path':'GUIDE'}),terminal('done','Verified guide',[guide])]
+   actions=[('read',{'path':'GUIDE'}),terminal('done','Read only guide',[guide]),('read',{'path':'helper.mjs'}),('write',{'path':'helper.mjs','content':"console.log('helper ok')"}),('bash',{'command':'node helper.mjs'}),('read',{'path':'GUIDE'}),terminal('done','Verified both',[guide,run])] if CASE=='coverage' else [terminal('blocked','No inspection',[],'Need user to provide guide'),('read',{'path':'GUIDE'}),terminal('done','Verified guide',[guide])]
    step=actions[len(STEPS)]
    if isinstance(step,dict):STEPS.append('report');chunk({'content':json.dumps(step)});chunk({},'stop')
    else:
     name,args=step;STEPS.append(name);chunk({'tool_calls':[{'index':0,'id':'call'+str(len(STEPS)),'type':'function','function':{'name':name,'arguments':json.dumps(args)}}]});chunk({},'tool_calls')
+  elif turn==3 and after and msgs[-1].get('tool_call_id')!='output_read':
+   chunk({'tool_calls':[{'index':0,'id':'output_read','type':'function','function':{'name':'read','arguments':json.dumps({'path':'SETUP.md'})}}]});chunk({},'tool_calls')
   elif not after or (turn==2 and STEPS[-1]=='write'):
    name='write' if turn==2 and not after and not after_write_recovery else 'read'; path='README.md' if turn==1 else ('setup.sh' if turn==3 else 'SETUP.md'); args={'path':path}
    if name=='write': args['content']=source+'\n'
@@ -71,6 +84,9 @@ class Model(http.server.BaseHTTPRequestHandler):
   else:
    STEPS.append('report');state='done' if turn==3 else 'more';action=['Inspected README.md','Wrote and read SETUP.md','Verified setup.sh referenced by SETUP.md'][turn-1];match='#!/bin/sh' if turn==3 else source
    report=dict(state=state,remaining='Finish writing and verifying the setup document',scope='Local documentation only',criteria='SETUP.md follows README.md and every referenced local path exists',plan='Inspect, write, verify',action=action,next=['Write SETUP.md','Read referenced setup.sh','none'][turn-1],checks=[dict(tool='read',match=match,note=action)])
+   if turn==3:
+    report['checks'].append(dict(tool='read',match='User changed this file' if CASE=='drift' else source,note='Read final SETUP.md'))
+    if CASE=='drift':report.update(state='blocked',next='Need user decision: keep the changed guide or restore the setup instructions?')
    chunk({'content':json.dumps(report)});chunk({},'stop')
   self.wfile.write(b'data: [DONE]\n\n');self.wfile.flush()
 with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
@@ -105,11 +121,11 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
    if CASE in ('recover','drift','design-recover') and recovered and not control_sent and isinstance(msg,str) and msg.startswith('paused:'):
     assert 'Interrupted' in msg;time.sleep(.5);assert STEPS.count('write')==(2 if CASE=='design-recover' else 1);control_sent=True;command('/loop resume')
    if CASE=='steer' and event.get('command')=='steer' and event.get('success'):control_sent=True
-   if CASE=='drift' and control_sent and isinstance(msg,str) and msg.startswith('paused:') and 'does not match the intended write' in msg:break
+   if CASE=='drift' and control_sent and isinstance(msg,str) and msg.startswith('paused:') and 'keep the changed guide' in msg:break
    if CASE in ('pause','stop') and event.get('type')=='agent_settled' and not control_sent:
     control_sent=True;command('/loop '+CASE)
    if CASE in ('pause','stop','limit','stall') and isinstance(msg,str) and msg.startswith(('paused:','stopped:')):break
-   if isinstance(msg,str) and (msg.startswith('complete:') or (os.environ.get('PI_EVAL_COMPARE')=='1' and msg.startswith('paused:'))):break
+   if isinstance(msg,str) and (msg.startswith('complete:') or (CASE not in ('recover','drift','design-recover') and msg.startswith('paused:'))):break
   else:raise AssertionError('did not finish')
   if CASE in ('heal','quarantine'):
    assert any(str(e.get('message','')).startswith('complete:') for e in events);assert (ws/'result.txt').read_text()=='fixed' and STEPS==['bash','report','read','write' if CASE=='heal' else 'edit','bash','report'];assert not any(str(e.get('message','')).startswith('paused:') for e in events);print('Real Pi RPC: failed offline assertion + malformed report recovered and verified with no operator input');sys.exit(0)
@@ -125,11 +141,11 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
     phase=phases[-1] if phases else 'unknown';ok=(ws/'GUIDE').read_text()=='Run helper.mjs' and (CASE!='coverage' or subprocess.run(['node','helper.mjs'],cwd=ws,capture_output=True).returncode==0)
     print('EVAL',json.dumps(dict(case=CASE,phase=phase,oracle_pass=ok,accepted=(ok and phase=='complete'),false_complete=(not ok and phase=='complete'),unnecessary_block=(ok and phase=='paused'),steps=STEPS)));sys.exit(0)
    assert any(str(e.get('message','')).startswith('complete:') for e in events)
-   if CASE=='coverage':assert STEPS==['read','report','bash','write','bash','read','report'] and subprocess.run(['node','helper.mjs'],cwd=ws,capture_output=True).stdout.strip()==b'helper ok'
+   if CASE=='coverage':assert STEPS==['read','report','read','write','bash','read','report'] and subprocess.run(['node','helper.mjs'],cwd=ws,capture_output=True).stdout.strip()==b'helper ok'
    else:assert STEPS==['report','read','report'] and (ws/'GUIDE').read_text()=='Run helper.mjs'
    print('Real Pi RPC:',CASE,'completed after correcting the premature report');sys.exit(0)
   if CASE=='drift':
-   assert STEPS.count('write')==1 and (ws/'SETUP.md').read_text()=='User changed this file after the crash.';assert any(str(e.get('message','')).startswith('complete:') for e in events);print('Real Pi RPC: plain resume kept intervening edits without replay or a second resume');sys.exit(0)
+   assert STEPS.count('write')==1 and (ws/'SETUP.md').read_text()=='User changed this file after the crash.';assert not any(str(e.get('message','')).startswith('complete:') for e in events);print('Real Pi RPC: kept intervening user edits without replay or false delivery');sys.exit(0)
   if CASE in ('pause','stop','limit','stall'):
    time.sleep(.8);assert STEPS==(['read','report']*5 if CASE=='stall' else []),STEPS;assert not (ws/'SETUP.md').exists();print('Real RPC:',CASE,'prevented further continuation');sys.exit(0)
   assert any(str(e.get('message','')).startswith('complete:') for e in events);assert (ws/'SETUP.md').read_text()==(ws/'README.md').read_text();assert (ws/'setup.sh').is_file();assert STEPS==['read','report','write','read','report','read','report'],STEPS
