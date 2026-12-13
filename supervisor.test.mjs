@@ -157,6 +157,53 @@ test('native IDs select even short measurements; explicit citations, task/revisi
   assert.equal(retained(s, cache, cwd).length, 0);
   assert.throws(() => resolveChecks(checks, [r], cwd, true));
 });
+test('a large excerpt preserves an actual separate receipt rather than requiring a repeat read', () => {
+  const s = start('Read log'),
+    tag = `[pi-loop ${s.id} 1]`;
+  const messages = [
+    { role: 'user', content: tag },
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'a', name: 'read', arguments: { path: 'log' } }] },
+    {
+      role: 'toolResult',
+      toolCallId: 'a',
+      toolName: 'read',
+      content: [
+        { type: 'text', text: 'z'.repeat(50000) },
+        { type: 'text', text: '[Loop receipt 0123456789abcdef from read. Use ID in evidence.]' },
+      ],
+    },
+  ];
+  const out = projectLoopContext(messages, s, tag, 16000, true).messages;
+  assert.equal(out.length, 3);
+  assert.match(out[2].content[0].text, /context excerpt[\s\S]*Loop receipt 0123456789abcdef/);
+});
+test('context trims older mixed reads by actual overlapping line content without inventing a receipt', () => {
+  const s = start('Inspect logs');
+  const tag = `[pi-loop ${s.id} 1]`;
+  const lines = Array.from({ length: 100 }, (_, i) => `line ${i}: ` + 'x'.repeat(70));
+  const batch = (id, path, offset, text) => [
+    {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id, name: 'read', arguments: { path, offset, limit: 85 } }],
+    },
+    { role: 'toolResult', toolName: 'read', toolCallId: id, content: [{ type: 'text', text }] },
+  ];
+  const a = lines.slice(0, 85).join('\n').replace('line 57:', 'old line:'),
+    b = lines.slice(10, 95).join('\n');
+  const messages = [
+    { role: 'user', content: tag },
+    ...batch('a', 'log', 1, a),
+    ...batch('c', 'other', 1, a),
+    ...batch('b', 'log', 11, b),
+  ];
+  const out = projectLoopContext(messages, s, tag)?.messages || messages;
+  assert.ok(out[2].content[0].text.length < a.length / 3);
+  assert.match(out[2].content[0].text, /line 0:[\s\S]*old line:/);
+  assert.equal(out[4].content[0].text, a);
+  assert.equal(out[6].content[0].text, b);
+  assert.equal(messages[2].content[0].text, a);
+  assert.doesNotMatch(JSON.stringify(out), /Loop receipt/);
+});
 test('context keeps one copy of an identical read, preserving the latest text and original transcript', () => {
   const s = start('read');
   s.workflow = {

@@ -180,7 +180,7 @@ export function checkpointTool(active) {
         turn.correction = e.message;
         return reply(
           'Not accepted: ' + e.message + ' Correct the checkpoint without repeating finished work.',
-          turn.corrections >= 3,
+          !!turn.cutout || turn.corrections >= 3,
         );
       }
     },

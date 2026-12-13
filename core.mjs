@@ -12,7 +12,7 @@ import { hash, record } from './ledger.mjs';
 import { proofOf, resolveChecks, verifyLegacy } from './evidence.mjs';
 export { hash, store } from './ledger.mjs';
 export { receipt, proofOf } from './evidence.mjs';
-export const coreVersion = '3.0.0';
+export const coreVersion = '3.0.1';
 const suspect =
   /(?:-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{8,}|\bBearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|:\/\/[^\s/]+:[^\s/]+@)/i;
 class ReportError extends Error {}
@@ -237,6 +237,8 @@ export function pauseNotice(s) {
       ...lines,
       ...(limit ? ['Budget: resuming with --until-done removes your time and iteration limits.'] : []),
     ].join('\n');
+  if (/^Controller could not close/.test(reason))
+    return card(reason, 'Review the model’s tool errors in Pi, then retry with: ' + resume);
   if (/^No runnable tasks:.*Controller stopped/.test(reason))
     return card(
       brief(reason.slice('No runnable tasks: '.length)),

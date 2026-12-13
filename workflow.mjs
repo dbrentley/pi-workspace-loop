@@ -230,15 +230,27 @@ export function scheduleTask(s) {
 }
 // A denied method never discredits a measurement. Preserve a separate chance
 // to checkpoint it. Repeated failures yield to independent work via advance.
-export function redirectDetour(s, task, kind, canReport) {
-  task.detours = (task.detours || 0) + 1;
-  record(s, 'route-limit', { task: task.id, kind, attempt: task.detours });
+export function redirectDetour(s, task, kind, canReport, focus = '') {
+  // A legacy replay refusal must not exhaust the first fresh strategy change.
+  const investigation = kind === 'investigation' || kind === 'reads';
+  const counter = investigation ? 'investigations' : 'detours';
+  // A report-only turn cannot try another implementation or test strategy.
+  // Do not spend its one fresh attempt before restoring ordinary work.
+  const repair = !!s.reportRepair;
+  const attempt = (task[counter] = (task[counter] || 0) + (investigation && repair ? 0 : 1));
+  record(s, 'route-limit', { task: task.id, kind, attempt, repair });
   s.reportRepair = canReport && !s.reportRepair;
   s.next = s.reportRepair
     ? `Report the current evidence for ${task.id}; a tool was unavailable, not the entire task.`
     : `Change approach for ${task.id}. Use built-in read/grep/find/ls or a direct isolated test; skip unavailable methods.`;
-  if (task.detours < 2 || (s.reportRepair && task.detours === 2)) return;
+  if (focus)
+    s.next = s.reportRepair
+      ? `Report current evidence for ${task.id} only. No more broad investigation. If incomplete, name the precise gap.`
+      : `${focus} Start with the unsatisfied part of ${task.id}: ${task.remaining || task.acceptance}`;
+  if (attempt < 2 || (s.reportRepair && attempt === 2)) return;
   const issue = {
+    investigation: 'investigation',
+    workspace: 'out-of-workspace methods',
     offline: 'out-of-scope calls',
     replay: 'guarded operations',
     reads: 'unchanged reads',
@@ -795,7 +807,10 @@ export function finishWorkflow(s, r, seen, env) {
       advance(s);
       return;
     }
-    if (s.actions !== before && !s.stalls) delete t.detours;
+    if (s.actions !== before && !s.stalls) {
+      delete t.detours;
+      delete t.investigations;
+    }
     if (s.actions !== before && proof && env.native && r.decision) {
       const entry = { ...r.decision, task: t.id, iteration: s.i, revision: s.goalVersion || 0 };
       s.decisions = [...(s.decisions || []), entry].slice(-32);

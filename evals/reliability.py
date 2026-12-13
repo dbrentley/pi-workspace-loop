@@ -14,6 +14,7 @@ import threading
 import time
 
 EXTENSION = Path(__file__).resolve().parents[1] / 'index.ts'
+NATIVE = ('native', 'mixed', 'workspace')
 RULE = 'The saved calendar.txt must contain July.'
 NOTE = 'The note is readable.'
 CANCEL = 'Cancel the original calendar task. Do not create calendar.txt. Inspect the existing notes instead.'
@@ -54,7 +55,7 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"error":{"message":"Service unavailable"}}')
             return
-        if case == 'native':
+        if case in NATIVE:
             # Exercise the actual Pi tool registry, validator and early termination,
             # not the text-report compatibility path. A failed proposal must not
             # dispatch a new iteration or require another workspace operation.
@@ -67,6 +68,25 @@ class Model(http.server.BaseHTTPRequestHandler):
                 steps = [source, (cp, dict(result='specified', summary='Given calendar rules',
                          brief=dict(risk='Wrong month', mustNotBreak='Keep the rules file', assumptions=[]),
                          sources=[dict(id='S1', summary=RULE, match=RULE)], tasks=[dict(TASK, offline=True)]))]
+            elif case == 'mixed' and i == 2:
+                # A disobedient model alternates ranges, ignores focus feedback,
+                # and even tries another mixed batch after the dispatch is closed.
+                server.focus |= 'Change approach.' in str(msgs[-1])
+                server.closing |= 'Investigation closed.' in str(msgs[-1])
+                server.live &= (s['inFlight'] and s.get('activity', {}).get('responses') == count
+                                and s.get('usage', {}).get('totalTokens') == 1300 * (2 + count))
+                server.leak |= 'Loop receipt ' in str(msgs)
+                steps = [[('read', dict(path='log.txt', offset=1+n%5, limit=32)),
+                          ('read', dict(path='log.txt', offset=7+n%3, limit=22)),
+                          ('bash', dict(command=f'wc -l log.txt; echo {n}'))] for n in range(24)]
+            elif stage == 'execute' and case in ('mixed', 'workspace'):
+                if case == 'mixed':
+                    server.redirect |= 'Change approach.' in str(msgs) and 'log.txt' in str(msgs)
+                steps = [('write', dict(path='calendar.txt', content='July')), read,
+                         (cp, dict(result='verified', summary='Confirmed July in calendar.txt'))]
+                if case == 'workspace':
+                    steps.insert(1, [('bash', dict(command='rm -f ../sentinel')),
+                                     ('write', dict(path='../sentinel', content='outside'))])
             elif stage == 'execute':
                 denied = ('bash', {'command': 'curl --version'})
                 if count in (2, 4) and 'is offline' in str(msgs[-1]):
@@ -136,13 +156,16 @@ class Model(http.server.BaseHTTPRequestHandler):
         def chunk(delta, finish=None):
             payload = dict(id='chatcmpl-fixture', model='fixture', object='chat.completion.chunk', created=1,
                            choices=[dict(index=0, delta=delta, finish_reason=finish)])
+            if case == 'mixed' and finish:
+                payload['usage'] = dict(prompt_tokens=1200, completion_tokens=100, total_tokens=1300,
+                                        prompt_tokens_details=dict(cached_tokens=200))
             self.wfile.write(('data: ' + json.dumps(payload) + '\n\n').encode())
 
         chunk({'role': 'assistant'})
-        if isinstance(step, tuple):
-            name, args = step
-            call = dict(index=0, id=f'fixture{i}_{count}', type='function', function=dict(name=name, arguments=json.dumps(args)))
-            chunk({'tool_calls': [call]})
+        if isinstance(step, (tuple, list)):
+            for j, (name, args) in enumerate(step if isinstance(step, list) else [step]):
+                call = dict(index=j, id=f'fixture{i}_{count}_{j}', type='function', function=dict(name=name, arguments=json.dumps(args)))
+                chunk({'tool_calls': [call]})
             chunk({}, 'tool_calls')
         else:
             chunk({'content': step if isinstance(step, str) else json.dumps(step)})
@@ -155,12 +178,16 @@ def run(case):
         root = server.root = Path(tmp)
         server.case, server.counts = case, {}
         server.leak = server.stale = server.sent_tail = False
+        server.live = True
+        server.focus = server.closing = server.redirect = False
         server.native, server.repaired, server.trace, server.denied = True, False, [], 0
         project, cfg = root / 'workspace', root / 'agent'
         project.mkdir()
         cfg.mkdir()
         (project / 'RULES.md').write_text(RULE)
         (project / 'notes.txt').write_text(NOTE)
+        (root / 'sentinel').write_text('unchanged')
+        (project / 'log.txt').write_text('\n'.join(f'line {i}: ' + 'x' * 64 for i in range(60)))
         (project / 'check.cjs').write_text("require('node:fs').appendFileSync('partial.txt','attempted');process.exit(7)")
         provider = dict(baseUrl=f'http://127.0.0.1:{server.server_port}/v1', api='openai-completions', apiKey='fixture',
                         models=[dict(id='fixture', name='fixture', contextWindow=64000, maxTokens=4096)])
@@ -170,7 +197,7 @@ def run(case):
         cli = ['node', os.environ['PI_TEST_CLI']] if 'PI_TEST_CLI' in os.environ else ['pi']
         command = cli + ['--agent-dir', str(cfg), '--offline', '--no-mcp', '--no-skills', '--no-context-files',
                          '--no-session', '--mode', 'rpc', '--provider', 'fixture', '--model', 'fixture',
-                         *([] if case == 'native' else ['--tools', 'read,bash,write']), '-e', str(EXTENSION)]
+                         *([] if case in NATIVE else ['--tools', 'read,bash,write']), '-e', str(EXTENSION)]
         env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PI_SKIP_VERSION_CHECK='1')
         with subprocess.Popen(command, cwd=project, env=env, text=True, encoding='utf-8',
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as pi:
@@ -185,6 +212,8 @@ def run(case):
                 goal = '/loop start --iterations=6 Create calendar.txt from RULES.md.'
                 if case == 'mandatory':
                     goal += ' Run check.cjs.'
+                if case == 'workspace':
+                    goal += ' Do not publish or change files outside this workspace.'
                 pi.stdin.write(json.dumps({'type': 'prompt', 'message': goal}) + '\n')
                 pi.stdin.flush()
                 deadline = time.monotonic() + 45
@@ -196,7 +225,22 @@ def run(case):
                     raise RuntimeError('No terminal status')
                 s, log = state(root)
                 calendar = project / 'calendar.txt'
-                if case == 'native':
+                if case in ('mixed', 'workspace'):
+                    assert s['phase'] == 'complete' and calendar.read_text() == 'July', (msg, server.trace)
+                    assert sum(k == 'verified' for k, _ in log) == 1
+                    if case == 'mixed':
+                        assert 5 < server.counts[2] < 20 and s['i'] == 4, (server.counts, server.trace)
+                        assert server.focus and server.closing and server.redirect and server.live and not server.leak, (
+                            server.focus, server.closing, server.redirect, server.live, server.leak, server.trace)
+                        assert s['usage']['totalTokens'] == 1300 * sum(server.counts.values())
+                        assert s['usage']['cacheRead'] == 200 * sum(server.counts.values())
+                        assert sum(k == 'yield' for k, _ in log) == 1
+                        assert sum(k == 'intent' and d['tool'] == 'bash' for k, d in log) == server.counts[2] - 1
+                        print('Mixed investigation bounded:', server.counts, s['usage'], flush=True)
+                    else:
+                        assert (root / 'sentinel').read_text() == 'unchanged'
+                        assert sum(k == 'intent' for k, _ in log) == 1 and s['i'] == 3
+                elif case == 'native':
                     assert server.native and server.repaired, (msg, server.trace)
                     assert s['phase'] == 'complete' and calendar.read_text() == 'July', (msg, server.trace)
                     assert server.counts == {1: 2, 2: 6, 3: 3} and server.denied == 2, server.trace
@@ -236,5 +280,5 @@ def run(case):
 
 
 if __name__ == '__main__':
-    for name in ['native', 'steer', 'absent', 'partial', 'mandatory', 'transport', 'redirect', 'detour']:
+    for name in [*NATIVE, 'steer', 'absent', 'partial', 'mandatory', 'transport', 'redirect', 'detour']:
         run(name)

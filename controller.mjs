@@ -9,14 +9,23 @@ import {
   receipt,
   clean,
 } from './core.mjs';
-import { journal, localPath, missingRead, opaqueResult, reconcileRead, unresolved } from './verification.mjs';
+import {
+  journal,
+  localPath,
+  missingRead,
+  checkResult,
+  opaqueResult,
+  reconcileRead,
+  unresolved,
+} from './verification.mjs';
 import { browser, webMode, recordPage } from './web.mjs';
 import { boardStatus, scheduleTask, selectTask, markSource, refreshSources } from './workflow.mjs';
 import { browserCall, trackLocalPage } from './local-checks.mjs';
 import { projectLoopContext, contextBudget } from './context.mjs';
 import { offlineTask } from './scope.mjs';
 import { steerKind } from './steering.mjs';
-import { resultsText, taskCard, nextLabel, goalCard, usageLine } from './results.mjs';
+import { resultsText, taskCard, nextLabel, goalCard, usageLine, activityLine } from './results.mjs';
+import { watchWork, startBatch, response, observeResult, finishBatch, guidance } from './progress.mjs';
 import {
   failureOf,
   operationGuard,
@@ -37,6 +46,7 @@ import {
   denyRoute,
   noteObservation,
   noteUsage,
+  flushUsage,
   saveHandoff,
   handoffReceipts,
   retained,
@@ -45,7 +55,7 @@ import {
 import { fileURLToPath } from 'node:url';
 export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
-const controllerVersion = '3.0.0';
+const controllerVersion = '3.0.1';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -84,7 +94,12 @@ export function registerLoop(pi, openStore = store) {
   const notify = (text, level = 'info') => ctx.ui.notify(text, level);
   function show(full = false) {
     const detail = () =>
-      [status(s), s?.workflow && boardStatus(s.workflow), s?.usage && 'Run: ' + usageLine(s.usage)]
+      [
+        status(s),
+        activityLine(s),
+        s?.workflow && boardStatus(s.workflow),
+        s?.usage && 'Run: ' + usageLine(s.usage),
+      ]
         .filter(Boolean)
         .join('\n');
     let message;
@@ -215,6 +230,7 @@ export function registerLoop(pi, openStore = store) {
         failure: null,
       };
       cache = undefined;
+      watchWork(s, turn);
       s.inFlight = true;
       record(s, 'dispatch', {
         stage: s.design?.stage || s.workflow?.stage,
@@ -308,17 +324,47 @@ export function registerLoop(pi, openStore = store) {
     interactions.clear();
     expected = '';
   });
-  pi.on('context', (e) =>
-    projectLoopContext(
+  pi.on('context', (e) => {
+    const hint = inRun && guidance(s, turn);
+    const work = turn?.offline || (turn?.task && !webMode(s) && !turn.investigating);
+    const budget = contextBudget(ctx, s);
+    const projection = projectLoopContext(
       e.messages,
       s,
       owned && inRun ? `[pi-loop ${s.id} ${s.i}]` : null,
-      contextBudget(ctx, s),
-      turn?.offline || (turn?.task && !webMode(s) && !turn.investigating),
-    ),
-  );
+      (work ? Math.min(48000, budget) : budget) - (hint ? hint.length + 200 : 0),
+      work,
+    );
+    if (!hint) return projection;
+    // Feedback is transient. Never append synthetic user instructions to the session.
+    return {
+      messages: [
+        ...(projection?.messages || e.messages),
+        {
+          role: 'custom',
+          customType: 'pi-loop-focus',
+          display: false,
+          content: hint,
+          timestamp: Date.now(),
+        },
+      ],
+    };
+  });
   pi.on('turn_start', () => {
     if (turn) {
+      // Invalid tool names/arguments can fail in Pi before tool_call, so no
+      // terminating gate result reaches the host. Never pay for that forever.
+      if (turn.cutout && !turn.failure && !turn.proposal && turn.version === (s.goalVersion || 0)) {
+        if (turn.fenced)
+          return end(
+            'paused',
+            'Controller could not close the tool batch. No new authority is needed.',
+            true,
+          );
+        turn.fenced = true;
+      }
+      startBatch(turn);
+      turn.batchSize = 0;
       turn.batchCalls = 0;
       turn.batchMayMutate = false;
       delete turn.checkpointCall;
@@ -337,7 +383,11 @@ export function registerLoop(pi, openStore = store) {
       return { block: true, terminate: true, reason: 'Work session closed. Await settlement.' };
     if (e.toolName === checkpointName) {
       if (!turn.native || e.parentToolCallId || turn.batchCalls || turn.batchSize > 1 || turn.checkpointCall)
-        return { block: true, reason: 'Use loop_checkpoint alone after the work and its measurements.' };
+        return {
+          block: true,
+          terminate: !!turn.cutout,
+          reason: 'Use loop_checkpoint alone after the work and its measurements.',
+        };
       turn.checkpointCall = e.toolCallId;
       return;
     }
@@ -412,7 +462,8 @@ export function registerLoop(pi, openStore = store) {
     turn.inspectFirst = unresolved(s);
     return true;
   }
-  pi.on('tool_result', (e) => {
+  pi.on('tool_result', (event) => {
+    const e = checkResult(event);
     if (!inRun) {
       // A result can arrive after abort was requested, before agent_settled.
       // Record its observation without restarting or awarding verification.
@@ -458,7 +509,10 @@ export function registerLoop(pi, openStore = store) {
       if (s.reconciled && p) delete s.reconciled['path:' + p];
       if (s.uncreated) s.uncreated = s.uncreated.filter((v) => v !== p);
     }
-    if (opaqueResult(s, e, confined) && !persist()) return;
+    // Observe even mixed batches and failures, before any receipt-only early return.
+    const recorded = opaqueResult(s, e, confined);
+    observeResult(s, turn, e, ctx.cwd, confined ? sandbox.cmd : undefined, local);
+    if (recorded && !persist()) return;
     if (name === 'tool_search') {
       if (
         webMode(s) &&
@@ -549,7 +603,12 @@ export function registerLoop(pi, openStore = store) {
   });
   pi.on('message_end', (e) => {
     if (!inRun || e.message.role !== 'assistant') return;
-    noteUsage(turn, e.message.usage);
+    if (!turn.watch.batch.response) {
+      const tokens = noteUsage(turn, e.message.usage);
+      response(turn, tokens);
+      flushUsage(s, turn);
+      if (tokens && !persist()) return;
+    }
     turn.batchSize = e.message.content?.filter((x) => x.type === 'toolCall').length || 0;
     turn.failure = failureOf(e.message);
     turn.last =
@@ -560,6 +619,21 @@ export function registerLoop(pi, openStore = store) {
             .join('')
             .trim()
         : '';
+  });
+  pi.on('turn_end', () => {
+    if (!owned || !inRun || turn.watch.batch.closed) return;
+    // Pi's continue:false cannot stop natural tool continuation. Fence the
+    // next batch, allowing a final standalone checkpoint, without ctx.abort().
+    const mode = finishBatch(s, turn);
+    if (!persist()) return;
+    if (mode)
+      notify(
+        activityLine(s) +
+          (mode === 'focus'
+            ? '\nChanging approach now.'
+            : '\nClosing this investigation. Current evidence can still be submitted.'),
+        'warning',
+      );
   });
   pi.on('agent_settled', (e) => {
     draining = false;

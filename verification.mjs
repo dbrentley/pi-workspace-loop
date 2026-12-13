@@ -133,6 +133,18 @@ export function remember(s, j, key) {
   }
 }
 const callKey = (id) => (typeof id === 'string' ? fingerprint(id).slice(0, 16) : null);
+// Some shell wrappers report a successful tail/echo even when their explicit
+// timeout status says the child did not finish. This is negative evidence only.
+export function checkResult(e) {
+  if (!['bash', 'powershell'].includes(e.toolName)) return e;
+  const status = e.structuredContent?.exit_code ?? e.details?.exitCode;
+  const masked =
+    /\btimeout\b/i.test(e.input?.command || '') &&
+    e.content?.some((x) => /^\s*EXIT(?:_CODE)?\s*[:=]\s*124\b/im.test(x.text || ''));
+  if (masked || (status != null && status !== 0))
+    return { ...e, isError: true, details: { ...e.details, exitCode: masked ? 124 : status } };
+  return e;
+}
 export function opaqueResult(s, e, confined = false) {
   const key = callKey(e.toolCallId),
     j = s.pendingEffects;
@@ -142,6 +154,16 @@ export function opaqueResult(s, e, confined = false) {
   );
   if (!op) return false;
   op.result = e.isError || (e.details?.exitCode != null && e.details.exitCode !== 0) ? 'error' : 'returned';
+  if (
+    op.result === 'error' &&
+    op.tool === 'edit' &&
+    op.path &&
+    e.content?.some((x) => /oldText must match|could not find (?:edits|the exact text)/i.test(x.text || ''))
+  ) {
+    // A stale patch is not permission to replace the file, even after a restart.
+    s.keptFiles = [...new Set([...(s.keptFiles || []), op.path])];
+    op.mismatch = true;
+  }
   if (confined) {
     op.isolated = true;
     if (op.result === 'error') op.isolatedFailure = true;

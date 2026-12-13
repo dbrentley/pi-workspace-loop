@@ -72,20 +72,26 @@ export function noteUsage(turn, usage) {
     delta.totalTokens ??=
       (delta.input || 0) + (delta.output || 0) + (delta.cacheRead || 0) + (delta.cacheWrite || 0);
     addUsage(turn, delta);
+    return delta.totalTokens;
   }
 }
 function addUsage(target, delta) {
   const usage = (target.usage ??= {});
   for (const [key, value] of Object.entries(delta)) usage[key] = (usage[key] || 0) + value;
 }
-export function saveHandoff(s, turn) {
+// Commit deltas with the snapshot. A later pause or settlement has nothing
+// to charge twice, including after a failed CAS or an interrupted tool.
+export function flushUsage(s, turn) {
+  if (!turn.usage) return;
   const task = s.workflow?.tasks.find((t) => t.id === turn.task);
-  if (turn.usage) {
-    addUsage(s, turn.usage);
-    if (task) addUsage(task, turn.usage);
-    record(s, 'usage', { task: turn.task, ...turn.usage });
-    delete turn.usage;
-  }
+  addUsage(s, turn.usage);
+  if (task) addUsage(task, turn.usage);
+  record(s, 'usage', { task: turn.task, ...turn.usage });
+  delete turn.usage;
+}
+export function saveHandoff(s, turn) {
+  flushUsage(s, turn);
+  const task = s.workflow?.tasks.find((t) => t.id === turn.task);
   if (!task || turn.version !== (s.goalVersion || 0) || !turn.reads?.size) return;
   // A map for orientation only. It cannot become a read receipt on restart.
   const files = new Map((task.inspected || []).map((v) => [v.path, v]));

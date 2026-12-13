@@ -24,10 +24,13 @@ export function contextBudget(ctx, s) {
 }
 function shorten(m, n) {
   const body = text(m) || '';
+  const suffix = Array.isArray(m.content) && m.content.length > 1 && m.content.at(-1);
+  const receipt = suffix?.text?.match(/^\[Loop receipt [a-f0-9]{16} from [^\n]+\]$/)?.[0];
   const content =
     body.slice(0, Math.floor(n * 0.65)) +
     '\n[Loop context excerpt; inspect narrower ranges if needed.]\n' +
-    body.slice(-Math.floor(n * 0.3));
+    body.slice(-Math.floor(n * 0.3)) +
+    (receipt ? '\n' + receipt : '');
   return {
     role: 'toolResult',
     toolCallId: m.toolCallId,
@@ -37,49 +40,66 @@ function shorten(m, n) {
     content: [{ type: 'text', text: content }],
   };
 }
-// Compact earlier copies only. The latest observation, receipt, assistant/
-// result pairing and the persisted Pi transcript are all left intact.
-function compactReads(messages) {
-  const seen = new Set();
-  return messages
-    .toReversed()
-    .map((m) => {
-      if (
-        m.role !== 'toolResult' ||
-        m.toolName !== 'read' ||
-        m.isError ||
-        m.content?.some?.((x) => x.type !== 'text')
-      )
-        return m;
-      const body = typeof m.content === 'string' ? m.content : m.content?.map((x) => x.text).join('\n');
-      if (!body || body.length < 480) return m;
-      const id = /\[Loop receipt (\w+) from read\.[^\n]*\]$/.exec(body)?.[1];
-      if (!id) return m;
-      if (seen.has(body))
-        return {
-          ...m,
-          content: [{ type: 'text', text: `[Identical read ${id} repeated below. Use the latest copy.]` }],
-        };
-      seen.add(body);
+// Index only later, actually retained text. Mixed reads often have no receipt.
+// Keep distinct/changed lines, user boundaries and all tool-result pairs intact.
+function compactReads(group, later, remember) {
+  const calls = group[0].content;
+  if (group.length < 2 || !Array.isArray(calls)) return group;
+  const reads = new Map(
+    calls.filter((c) => c.type === 'toolCall' && c.name === 'read').map((c) => [c.id, c.arguments]),
+  );
+  return group.map((m) => {
+    const args = reads.get(m.toolCallId);
+    if (!args?.path || m.toolName !== 'read' || m.isError || m.content?.some?.((x) => x.type !== 'text'))
       return m;
-    })
-    .reverse();
+    const body = typeof m.content === 'string' ? m.content : m.content?.map((x) => x.text).join('\n');
+    if (!body || body.length < 480) return m;
+    const first = args.offset ?? 1;
+    const lines = body.split('\n');
+    const known = later.get(args.path);
+    remember.push(() => {
+      const map = later.get(args.path) || new Map();
+      later.set(args.path, map);
+      lines.forEach((line, i) => {
+        if (i < (args.limit ?? Infinity) && !map.has(first + i)) map.set(first + i, line);
+      });
+    });
+    if (!known) return m;
+    const out = [];
+    let start;
+    for (let i = 0; i <= lines.length; i++) {
+      if (i < lines.length && i < (args.limit ?? Infinity) && known.get(first + i) === lines[i]) {
+        start ??= i;
+        continue;
+      }
+      if (start != null) out.push(`[Lines ${first + start}–${first + i - 1} repeated below.]`);
+      start = undefined;
+      if (i < lines.length) out.push(lines[i]);
+    }
+    const shorter = out.join('\n');
+    return shorter.length + 200 < body.length ? { ...m, content: [{ type: 'text', text: shorter }] } : m;
+  });
 }
 function bounded(messages, budget) {
   // Keep or drop a complete assistant/tool batch. Never leave an orphan result.
   const groups = [];
-  for (const m of compactReads(messages)) {
+  for (const m of messages) {
     if (m.role === 'toolResult' && groups.at(-1)?.[0].role === 'assistant') groups.at(-1).push(m);
     else groups.push([m]);
   }
   const pinned = (g) => ['user', 'system'].includes(g[0].role);
   const size = (g) => JSON.stringify(g).length;
   let left = budget - groups.filter(pinned).reduce((n, g) => n + size(g), 0);
-  const keep = [];
+  const keep = [],
+    later = new Map();
   for (let i = groups.length - 1; i >= 0; i--) {
     let group = groups[i];
-    if (!pinned(group)) {
+    if (pinned(group)) later.clear();
+    else {
+      const remember = [];
+      group = compactReads(group, later, remember);
       if (size(group) > left && group.length > 1) {
+        remember.length = 0;
         const per = Math.floor((left - size([group[0]])) / (group.length - 1)) - 240;
         if (per > 200)
           group = group.map((m) => (m.role === 'toolResult' && size(m) > per ? shorten(m, per) : m));
@@ -87,6 +107,7 @@ function bounded(messages, budget) {
       const cost = size(group);
       if (cost > left) continue;
       left -= cost;
+      for (const add of remember) add();
     }
     keep.push(group);
   }

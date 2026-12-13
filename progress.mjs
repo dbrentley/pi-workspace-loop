@@ -1,0 +1,233 @@
+// Dispatch-local investigation memory. Never consult this for permission,
+// replay, coverage of a requirement, or the acceptance of a checkpoint.
+import { hash, record } from './ledger.mjs';
+import { localPath, invocation, testRunner } from './execution.mjs';
+import { version } from './evidence.mjs';
+
+export function watchWork(s, turn) {
+  const stats = {
+    iteration: s.i,
+    task: turn.task,
+    responses: 0,
+    calls: 0,
+    reads: 0,
+    overlap: 0,
+    changes: 0,
+    checks: 0,
+    timeouts: 0,
+    tokens: 0,
+    pressure: 0,
+    mode: 'work',
+  };
+  s.activity = stats;
+  turn.watch = {
+    stats,
+    lines: new Set(),
+    milestones: new Set(),
+    paths: new Map(),
+    recent: [],
+    total: 0,
+    repeat: 0,
+  };
+  startBatch(turn);
+}
+export function startBatch(turn) {
+  turn.watch.batch = { chars: 0, fresh: 0, response: false, closed: false, tokens: 0 };
+}
+export function response(turn, tokens = 0) {
+  const { stats, batch } = turn.watch;
+  batch.response = true;
+  batch.tokens = tokens;
+  stats.responses++;
+  stats.tokens += tokens;
+}
+
+// Count returned nonempty line characters, not requested limits or receipts.
+// Include the actual bytes: after a rewrite only unchanged passages overlap.
+// A bounded FIFO of digests prevents long, productive research from retaining
+// whole files. Eviction can forget repetition; it can never manufacture proof.
+function novel(w, key) {
+  if (w.lines.has(key)) return false;
+  if (w.lines.size >= 65536) w.lines = new Set([...w.lines].slice(8192));
+  w.lines.add(key);
+  return true;
+}
+function observeRead(w, e, file) {
+  const { stats, batch } = w;
+  stats.reads++;
+  const first = e.input?.offset ?? 1;
+  const text = e.content
+    ?.filter((x) => x.type === 'text')
+    .map((x) => x.text)
+    .join('\n');
+  if (!text || !Number.isSafeInteger(first) || first < 1) return;
+  const subject = file || hash(String(e.input?.path)); // external briefs: no persisted path
+  const lines = text.split(/\r?\n/);
+  const length = Math.min(
+    lines.length,
+    e.details?.truncation?.outputLines ?? lines.length,
+    e.input?.limit ?? Infinity,
+  );
+  let count = 0;
+  for (let i = 0; i < length; i++) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    const key = hash(`${subject}\0${first + i}\0${line}`).slice(0, 24);
+    count++;
+    w.total += line.length;
+    batch.chars += line.length;
+    if (novel(w, key)) batch.fresh += line.length;
+    else w.repeat += line.length;
+  }
+  if (count) stats.overlap = Math.round((100 * w.repeat) / w.total);
+  if (count && file) {
+    w.paths.delete(file);
+    w.paths.set(file, [first, first + length - 1]);
+    if (w.paths.size > 8) w.paths.delete(w.paths.keys().next().value);
+  }
+}
+function advance(w, kind, key) {
+  if (w.milestones.has(key)) return;
+  w.milestones.add(key);
+  w.stats[kind]++;
+  w.batch.advanced = true;
+}
+export function observeResult(s, turn, e, cwd, originalCommand, browser) {
+  const w = turn.watch;
+  const { toolName: name, input = {} } = e;
+  w.stats.calls++;
+  const file = localPath(input.path, cwd);
+  if (e.isError || (e.details?.exitCode != null && e.details.exitCode !== 0)) {
+    const error = e.content?.find((x) => x.type === 'text')?.text || '';
+    if (
+      e.details?.exitCode === 124 ||
+      /timed?\s*out|timeout(?:error)?\b|\bEXIT=124\b|exited with code 124\b/i.test(error)
+    ) {
+      w.stats.timeouts++;
+      w.timeout = true;
+      record(s, 'check-timeout', { task: turn.task, count: w.stats.timeouts });
+    }
+    if (name === 'edit' && file && s.pendingEffects?.files?.findLast((op) => op.path === file)?.mismatch)
+      w.staleEdit = file;
+    return;
+  }
+  // Distinct observations can sustain a real interface journey. A new
+  // selector generation, call ID, button click or search query cannot.
+  if (
+    ['ls', 'grep', 'find'].includes(name) ||
+    ['take_snapshot', 'list_console_messages', 'wait_for'].includes(browser?.op)
+  ) {
+    const body = e.content
+      ?.map((x) => x.text)
+      .join('\n')
+      .trim();
+    if (body) {
+      const output = browser ? body.replace(/\buid=\d+_/g, 'uid=') : body;
+      w.batch.observed ||= novel(w, hash(`${browser?.op || name}\0${output}`));
+    }
+    return;
+  }
+  if (name === 'read') {
+    const image = e.content?.find((x) => x.type === 'image')?.data;
+    if (image) w.batch.observed ||= novel(w, hash(image));
+    return observeRead(w, e, file);
+  }
+  if (file && ['edit', 'write'].includes(name)) {
+    const before = s.pendingEffects?.files?.findLast((op) => op.path === file)?.before;
+    const after = version(file, cwd);
+    if (before && before !== 'unknown' && after && before !== after) {
+      advance(w, 'changes', `file:${file}:${after}`);
+      if (w.staleEdit === file) delete w.staleEdit;
+    }
+    return;
+  }
+  if (['bash', 'powershell'].includes(name)) {
+    const cmd = originalCommand ?? input.command;
+    const runs = invocation(cmd, cwd)?.runs;
+    if (runs?.length) {
+      for (const p of runs) {
+        const v = version(p, cwd);
+        if (v) advance(w, 'checks', `run:${p}:${v}`);
+      }
+    } else if (testRunner(cmd)) advance(w, 'checks', `runner:${cmd.split(/\s+/).slice(0, 2).join(' ')}`);
+    if (w.batch.advanced) delete w.timeout;
+  }
+}
+
+// Charge low-information batches, not project time or number of iterations.
+// One tiny new range among many repeats cannot buy another entire session.
+// A real change or new check clears pressure; new coverage pays it down.
+export function finishBatch(s, turn) {
+  const { batch, stats, recent } = turn.watch;
+  if (batch.closed) return;
+  batch.closed = true;
+  if (
+    !turn.batchSize ||
+    turn.failure ||
+    turn.proposal ||
+    turn.cutout ||
+    turn.version !== (s.goalVersion || 0)
+  )
+    return;
+  if (batch.advanced) {
+    recent.length = 0;
+    stats.pressure = 0;
+  } else {
+    // A one-line novelty between two huge repeated batches must not erase
+    // the debt. Look at both the batch and the recent volume of reading.
+    recent.push(4 * batch.fresh - batch.chars);
+    if (recent.length > 8) recent.shift();
+    const useful = batch.chars ? batch.fresh >= batch.chars / 4 : batch.observed;
+    if (!useful) stats.pressure += Math.max(1, Math.min(2, batch.tokens / 16000));
+    else if (recent.reduce((a, b) => a + b, 0) >= 0) stats.pressure = Math.max(0, stats.pressure - 2);
+  }
+  const mode = stats.pressure >= 9 ? 'yield' : stats.pressure >= 4 ? 'focus' : 'work';
+  if (mode === stats.mode) return;
+  stats.mode = mode;
+  if (mode === 'work') return;
+  if (mode === 'yield') turn.cutout = 'investigation';
+  record(s, mode, { ...stats });
+  return mode;
+}
+export function focusText(turn) {
+  const { stats, paths } = turn.watch;
+  const ranges = [...paths].map(([p, [a, b]]) => [p.slice(0, 160), a, b]);
+  return `Change approach. ${stats.reads} reads, ${stats.overlap}% repeated text. Recent ranges (path, first, last; history only, not proof): ${JSON.stringify(ranges)}. Stop broad searches. Target one unmet condition with the smallest allowed check or correction. Use a separate read after shell calls; mixed batches are not proof.`;
+}
+export function guidance(s, turn) {
+  if (!turn || turn.proposal || turn.version !== (s.goalVersion || 0)) return;
+  const { stats, timeout, staleEdit } = turn.watch;
+  const hints = [];
+  if (timeout)
+    hints.push(
+      'A check timed out. No pass or known cleanup. Use a fresh, smaller check with a bounded wait; for browser work prefer a fresh local page and inspect the first failing step. Do not replay uncertain actions.',
+    );
+  if (staleEdit)
+    hints.push('Patch mismatch. Read the current passage and make a targeted edit, not a replacement write.');
+  if (stats.mode !== 'work') {
+    const closing = stats.mode === 'yield';
+    const restricted =
+      turn.investigating || turn.inspectFirst || s.baselineTurn || s.design || s.reportRepair || !turn.task;
+    hints.push(
+      closing
+        ? 'Investigation closed. No more workspace calls this dispatch.'
+        : restricted
+          ? 'Change approach. Respect this stage’s restrictions. Stop repeated inspection; cover only remaining gaps and report.'
+          : focusText(turn),
+    );
+    if (!closing && !restricted) {
+      const t = s.workflow?.tasks.find((v) => v.id === turn.task);
+      hints.push(`Target: ${(t?.remaining || t?.acceptance || '').slice(0, 400)}`);
+    }
+    if (turn.native)
+      hints.push(
+        'Use loop_checkpoint alone for a supported result at this stage. ' +
+          (turn.task ? 'For partial work use working with a measured finding and exact gap. ' : '') +
+          'Do not invent evidence or a blocker.',
+      );
+    else hints.push('Respect the current stage and report format. Give only actual findings.');
+    if (closing)
+      hints.push('Without evidence, end with a short diagnosis so the controller can change strategy.');
+  }
+  return hints.join(' ');
+}

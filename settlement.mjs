@@ -5,6 +5,7 @@ import { webMode, webReport } from './web.mjs';
 import { unresolved } from './verification.mjs';
 import { finishInspection, parseReport, retryProvider, settleOperations } from './recovery.mjs';
 import { disposition, reusable } from './supervisor.mjs';
+import { focusText } from './progress.mjs';
 
 function reportFor(s, turn) {
   if (turn.native) return turn.proposal;
@@ -79,6 +80,7 @@ export function settleTurn(s, turn, ctx) {
       active,
       turn.cutout,
       seen.some((r) => reusable(r, cwd)),
+      turn.watch && ['investigation', 'reads'].includes(turn.cutout) ? focusText(turn) : '',
     );
     return;
   }

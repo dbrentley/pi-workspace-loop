@@ -137,6 +137,364 @@ function run(t, configure, native = false) {
     },
   };
 }
+// One Pi turn is one provider response and its whole tool batch, NOT one
+// loop iteration. Finalize every member before requesting the next response.
+function batch(f, n, specs, tokens = 15000) {
+  f.emit('turn_start', { turnIndex: n });
+  const calls = specs.map(([toolName, input], i) => ({ toolName, input, toolCallId: `b${n}_${i}` }));
+  const message = {
+    role: 'assistant',
+    stopReason: 'toolUse',
+    content: calls.map((e) => ({ type: 'toolCall', name: e.toolName, id: e.toolCallId, arguments: e.input })),
+    usage: tokens && { input: tokens - 300, output: 100, cacheRead: 200, totalTokens: tokens },
+  };
+  f.emit('message_end', { message });
+  const gates = calls.map((e) => f.emit('tool_call', e));
+  const toolResults = calls.map((e, i) => {
+    const result = { ...e, isError: !!specs[i][3], content: [{ type: 'text', text: specs[i][2] }] };
+    if (gates[i]?.block) return { ...result, isError: true, content: [] };
+    return { ...result, ...f.emit('tool_result', result) };
+  });
+  const end = { turnIndex: n, message, messageEntryId: `b${n}`, toolResults };
+  f.emit('turn_end', end);
+  return { gates, toolResults, end, terminated: gates.every((g) => g?.terminate) };
+}
+const lines = Array.from({ length: 600 }, (_, n) => `line ${n}: shared text ${'abc'.repeat(20)}`);
+function range(offset, limit, path = 'reference.md') {
+  return ['read', { path, offset, limit }, lines.slice(offset - 1, offset - 1 + limit).join('\n')];
+}
+function advice(f, prompt) {
+  const messages = [{ role: 'user', content: prompt }];
+  return JSON.stringify(f.emit('context', { messages })?.messages?.slice(1) || []);
+}
+
+test('field shape: overlapping reads and changing shell searches cannot consume 354 turns without a checkpoint', async (t) => {
+  const f = run(
+    t,
+    (s) => {
+      s.i = 568;
+      s.workflow.tasks[0].detours = 2;
+    },
+    true,
+  );
+  for (const p of ['reference.md', 'source.js', 'progress.md']) f.write(p, lines.join('\n'));
+  await f.cmd('resume');
+  const prompt = f.enter();
+  let warned = false,
+    stop = 0;
+  for (let i = 1; i <= 354; i++) {
+    const specs = [
+      range(1 + (i % 6), 48),
+      range(3 + (i % 8), 42, 'source.js'),
+      range(1 + (i % 7), 38, 'progress.md'),
+      range(2 + (i % 5), 40),
+      ['bash', { command: `rg -n line source.js | head -${i}; git status --short` }, `hits: ${i}`],
+    ];
+    if (i % 5 === 0) specs.push(range(100 + i, 1)); // small novelty must not reset the watchdog
+    const result = batch(f, i, specs);
+    if (result.terminated) {
+      stop = i;
+      break;
+    }
+    assert.ok(!JSON.stringify(result.toolResults).includes('Loop receipt'));
+    if (i <= 20) warned ||= /change approach/i.test(advice(f, prompt));
+  }
+  assert.ok(stop > 4 && stop < 20, `terminated at ${stop || 'no point in 354 batches'}`);
+  t.diagnostic(
+    `Fenced batch ${stop} of 354; ${f.s.activity.overlap}% read overlap; ${f.s.usage.totalTokens} synthetic tokens.`,
+  );
+  assert.ok(warned);
+  assert.equal(f.s.i, 569);
+  assert.equal(f.s.usage.totalTokens, stop * 15000);
+  assert.equal(f.s.activity.calls, 5 * (stop - 1) + Math.floor((stop - 1) / 5));
+  assert.ok(f.s.activity.overlap > 75);
+  assert.equal(f.history().filter((e) => e.kind === 'focus').length, 1);
+  assert.equal(f.history().filter((e) => e.kind === 'yield').length, 1);
+  assert.doesNotMatch(JSON.stringify(f.history()), /shared text|source\.js|git status/);
+  f.emit('agent_settled');
+  assert.equal(f.s.phase, 'active');
+  assert.equal(f.s.reportRepair, false);
+  assert.ok(!f.s.pendingEffects && !f.s.quarantine && !f.s.workflow.tasks[0].proof.length);
+  const next = f.enter();
+  assert.match(next, /change approach/i);
+  assert.match(next, /reference\.md/);
+  assert.match(next, /Read app\.txt/);
+  assert.match((await f.checkpoint('verified')).content[0].text, /Not accepted/);
+  f.tool('read', { path: 'app.txt' }, 'July');
+  assert.match((await f.checkpoint('verified')).content[0].text, /submitted/);
+  f.settle();
+  assert.equal(f.s.workflow.stage, 'audit');
+});
+
+test('live usage is durable once per response through duplicate boundaries, pause and reload', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  f.enter();
+  const { end } = batch(f, 1, [['read', { path: 'app.txt' }, 'July']]);
+  f.emit('turn_end', end);
+  assert.ok(f.s.inFlight);
+  assert.equal(f.s.usage?.totalTokens, 15000);
+  assert.equal(f.s.workflow.tasks[0].usage.totalTokens, 15000);
+  await f.cmd('status');
+  assert.match(f.notifications.at(-1), /15,000 tokens reported by Pi \(200 cached input\)/);
+  assert.match(f.notifications.at(-1), /1 response.*1 read/i);
+  f.emit('turn_start');
+  f.emit('message_end', { message: { ...end.message, usage: { input: 100, output: 5 } } });
+  assert.equal(f.s.usage.totalTokens, 15105); // even while the next tool is outstanding
+  await f.cmd('pause');
+  f.emit('agent_settled', { aborted: true });
+  f.emit('session_shutdown');
+  f.launch();
+  assert.equal(f.s.usage.totalTokens, 15105);
+  assert.equal(
+    f
+      .history()
+      .filter((e) => e.kind === 'usage')
+      .reduce((n, e) => n + e.data.totalTokens, 0),
+    15105,
+  );
+  assert.equal(f.s.reason, 'Paused by user.');
+});
+
+test('new ranges, changed text and real checks are not an iteration or token cap', async (t) => {
+  const f = run(t, null, true);
+  f.write('reference.md', lines.join('\n'));
+  f.write('case.cjs', 'console.log(42)');
+  await f.cmd('resume');
+  const prompt = f.enter();
+  for (let i = 0; i < 60; i++) {
+    const result = batch(f, i, [range(i * 9 + 1, 10)], 50000);
+    assert.ok(!result.gates[0]?.block);
+  }
+  for (let i = 60; i < 82; i++) {
+    f.write('app.txt', 'July ' + i);
+    assert.ok(!batch(f, i, [['read', { path: 'app.txt' }, 'July ' + i]]).gates[0]?.block);
+  }
+  assert.doesNotMatch(advice(f, prompt), /change approach/i);
+  assert.ok(!f.history().some((e) => e.kind === 'focus' || e.kind === 'yield'));
+  assert.equal(f.s.activity?.responses, 82);
+  assert.ok(f.s.activity.overlap < 12);
+});
+
+test('one small new read between large repeated batches does not erase the investigation', async (t) => {
+  const f = run(t, null, true);
+  f.write('reference.md', lines.join('\n'));
+  await f.cmd('resume');
+  f.enter();
+  let stop;
+  for (let i = 1; i <= 40; i++) {
+    const specs =
+      i % 2
+        ? [range(1 + (i % 6), 48), ['bash', { command: `wc -l reference.md; echo ${i}` }, '600']]
+        : [range(100 + i, 1)];
+    if (batch(f, i, specs).terminated) {
+      stop = i;
+      break;
+    }
+  }
+  assert.ok(stop && stop < 30);
+  assert.ok(f.s.activity.overlap > 80);
+});
+
+test('legitimate browser observations and source navigation can continue while an unchanged snapshot loop cannot', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  f.enter();
+  const snapshot = (n, state) => [
+    'mcp__chrome_devtools__take_snapshot',
+    { pageId: 1 },
+    `uid=${n}_4 StaticText: ${state}`,
+  ];
+  for (let i = 0; i < 20; i++) {
+    batch(f, 2 * i, [['mcp__chrome_devtools__click', { pageId: 1, uid: `${i}_3` }, 'Clicked']]);
+    assert.ok(!batch(f, 2 * i + 1, [snapshot(i, `Step ${i}`)]).terminated);
+  }
+  assert.ok(!f.history().some((e) => e.kind === 'focus'));
+  let stop;
+  for (let i = 40; i < 60; i++)
+    if (batch(f, i, [snapshot(i, 'Step 19')]).terminated) {
+      stop = i;
+      break;
+    }
+  assert.ok(stop);
+});
+
+test('new direct checks and changed artifacts release focus; a new command spelling or no-op write does not', async (t) => {
+  const f = run(t, null, true);
+  f.write('case.cjs', 'console.log(42)');
+  await f.cmd('resume');
+  const prompt = f.enter();
+  for (let i = 0; i < 5; i++) batch(f, i, [['bash', { command: `wc -l app.txt; echo ${i}` }, '1']]);
+  assert.match(advice(f, prompt), /change approach/i);
+  batch(f, 5, [['bash', { command: 'node case.cjs' }, '42']]);
+  assert.doesNotMatch(advice(f, prompt), /change approach/i);
+  for (let i = 6; i < 10; i++) batch(f, i, [['bash', { command: `node ./case.cjs arg${i}` }, '42']]);
+  assert.equal(f.s.activity.checks, 1);
+  assert.match(advice(f, prompt), /change approach/i);
+  batch(f, 10, [['write', { path: 'app.txt', content: 'July' }, 'wrote']]);
+  assert.equal(f.s.activity.changes, 0);
+  assert.match(advice(f, prompt), /change approach/i);
+  const { event, gate } = f.call('write', { path: 'app.txt', content: 'July!' });
+  assert.ok(!gate);
+  f.emit('message_end', {
+    message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall' }] },
+  });
+  f.write('app.txt', 'July!');
+  f.emit('tool_result', { ...event, content: [] });
+  f.emit('turn_end');
+  assert.equal(f.s.activity.changes, 1);
+  assert.doesNotMatch(advice(f, prompt), /change approach/i);
+});
+
+test('a failed read-only correction cannot spend the opportunity to try a genuinely different check', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  for (let i = 0; i < 2; i++) {
+    const prompt = f.enter();
+    if (i) assert.match(prompt, /REPORT REPAIR ONLY/);
+    for (let j = 0; j < 6; j++) {
+      const { event, gate } = f.call('read', { path: 'notes.txt' });
+      if (gate?.terminate) break;
+      f.emit('tool_result', { ...event, content: [{ type: 'text', text: 'Helpful note' }] });
+    }
+    f.emit('agent_settled');
+  }
+  assert.equal(f.s.phase, 'active');
+  assert.equal(f.s.reportRepair, false);
+  assert.equal(f.s.workflow.tasks[0].investigations, 1);
+  assert.match(f.enter(), /Change approach/);
+  f.tool('read', { path: 'app.txt' }, 'July');
+  assert.match((await f.checkpoint('verified')).content[0].text, /submitted/);
+  f.emit('agent_settled');
+  assert.equal(f.s.workflow.stage, 'audit');
+});
+
+test('a fresh measurement remains submittable at the investigation fence; neither interruption nor steering can accept it', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  f.enter();
+  const result = batch(f, 0, [['read', { path: 'app.txt' }, 'July']]);
+  const id = /Loop receipt (\w+)/.exec(result.toolResults[0].content.at(-1).text)[1];
+  for (let n = 1; n <= 15 && f.s.activity.mode !== 'yield'; n++)
+    batch(f, n, [['ls', { path: '.' }, 'app.txt']]);
+  assert.equal(f.s.activity.mode, 'yield');
+  assert.match((await f.checkpoint('verified', { evidence: [id] })).content[0].text, /submitted/);
+  f.emit('input', { source: 'rpc', streamingBehavior: 'steer', text: 'Keep the output offline.' });
+  f.emit('agent_settled', { aborted: true });
+  assert.equal(f.s.phase, 'paused');
+  assert.match(f.s.reason, /source was not reported/);
+  assert.equal(f.s.goalVersion, 1);
+  assert.ok(!f.history().some((e) => e.kind === 'verified' || e.kind === 'route-limit'));
+});
+
+test('search churn without usage data redirects twice then releases independent work, never a permission claim', async (t) => {
+  const f = run(
+    t,
+    (s) => s.workflow.tasks.push({ ...s.workflow.tasks[0], id: 'T2', outcome: 'Read independent notes' }),
+    true,
+  );
+  await f.cmd('resume');
+  for (let i = 0; i < 2; i++) {
+    f.enter();
+    let cut = false;
+    for (let n = 1; n <= 24; n++) {
+      if (
+        batch(f, n, [['bash', { command: `wc -l app.txt; echo ${n}` }, `1 app.txt\n${n}`]], null).terminated
+      ) {
+        cut = true;
+        break;
+      }
+    }
+    assert.ok(cut);
+    f.emit('agent_settled');
+  }
+  assert.equal(f.s.phase, 'active');
+  assert.match(f.s.workflow.tasks[0].blocker, /Controller stopped repeated investigation/);
+  assert.match(f.enter(), /CURRENT TASK T2/);
+});
+
+test('timeout and exact-edit failures prompt a fresh check, preserve the target, and cannot become proof', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  const prompt = f.enter();
+  batch(f, 1, [
+    ['bash', { command: 'timeout 15 node browser.cjs' }, 'EXIT=124\nCommand exited with code 1', true],
+  ]);
+  assert.match(advice(f, prompt), /timed out.*fresh/i);
+  assert.equal(f.s.activity.timeouts, 1);
+  assert.ok(f.call('bash', { command: 'timeout 15 node browser.cjs' }).gate.block);
+  f.tool(
+    'edit',
+    { path: 'app.txt', edits: [{ oldText: 'August', newText: 'Sep' }] },
+    'Could not find edits[0]. The oldText must match exactly.',
+    true,
+  );
+  assert.ok(f.call('write', { path: 'app.txt', content: 'replace all' }).gate?.block);
+  f.tool('read', { path: 'app.txt' }, 'July');
+  assert.ok(!f.call('edit', { path: 'app.txt', edits: [{ oldText: 'July', newText: 'July!' }] }).gate);
+  f.emit('agent_settled');
+  assert.ok(f.s.needsInspection && f.s.pendingEffects.opaque);
+  assert.equal(f.s.workflow.tasks[0].state, 'doing');
+  assert.match(f.enter(), /READ-ONLY RECOVERY/);
+});
+
+test('a masked timeout receives no receipt and survives the investigation cutoff as an unresolved effect', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  f.enter();
+  const result = batch(f, 0, [
+    ['bash', { command: 'timeout 1 node controls.cjs; echo EXIT=$?' }, 'EXIT=124'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(result.toolResults), /Loop receipt/);
+  assert.equal(f.s.pendingEffects.operations[0].result, 'error');
+  for (let i = 1; i < 15 && f.s.activity.mode !== 'yield'; i++)
+    batch(f, i, [['ls', { path: '.' }, 'app.txt']]);
+  assert.equal(f.s.activity.mode, 'yield');
+  f.emit('agent_settled');
+  assert.ok(f.s.needsInspection && f.s.pendingEffects.opaque);
+  assert.match(f.enter(), /READ-ONLY RECOVERY/);
+  assert.ok(f.call('write', { path: 'app.txt', content: 'no' }).gate.block);
+});
+
+test('invalid calls rejected before the tool hook cannot defeat the final fence', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  f.enter();
+  for (let i = 0; i < 20 && f.s.phase === 'active'; i++) {
+    f.emit('turn_start');
+    f.emit('message_end', {
+      message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', name: 'unknown' }] },
+    });
+    f.emit('turn_end');
+  }
+  assert.equal(f.s.phase, 'paused');
+  assert.match(f.s.reason, /Controller could not close/);
+  assert.equal(f.s.activity.responses, 10);
+  assert.ok(!f.history().some((e) => e.kind === 'verified'));
+});
+
+test('a mixed batch with a forbidden external cleanup never journals or dispatches the cleanup', async (t) => {
+  const f = run(
+    t,
+    (s) => {
+      s.goal += '. Do not publish or change files outside this workspace.';
+    },
+    true,
+  );
+  await f.cmd('resume');
+  f.enter();
+  const { gates, toolResults } = batch(f, 1, [
+    ['read', { path: 'app.txt' }, 'July'],
+    ['bash', { command: 'rm -f /tmp/old-check.log' }, 'not executed'],
+  ]);
+  assert.ok(gates[1]?.block);
+  assert.ok(!f.history().some((e) => e.kind === 'intent'));
+  assert.match(toolResults[0].content.at(-1).text, /Loop receipt/);
+  assert.match((await f.checkpoint('verified')).content[0].text, /submitted/);
+  f.emit('agent_settled');
+  assert.equal(f.s.workflow.stage, 'audit');
+});
+
 const report = {
   task: 'T1',
   taskResult: 'verified',

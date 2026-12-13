@@ -18,6 +18,21 @@ export function usageLine(usage) {
     ? `${format(total)} tokens reported by Pi${usage.cacheRead ? ` (${format(usage.cacheRead)} cached input)` : ''}`
     : '';
 }
+export function activityLine(s) {
+  const a = s?.activity;
+  if (!a || a.iteration !== s.i || !a.responses || s.phase === 'complete') return '';
+  const n = (k, label) => `${k} ${label}${k === 1 ? '' : 's'}`;
+  const live = s.phase === 'active' && s.inFlight;
+  const items = [
+    n(a.responses, 'response'),
+    n(a.reads, 'read') + ` (${a.overlap}% repeated text)`,
+    n(a.changes, 'change'),
+    n(a.checks, 'new check'),
+    a.timeouts && n(a.timeouts, 'timeout'),
+    a.tokens && `${a.tokens.toLocaleString('en-US')} tokens this dispatch`,
+  ];
+  return `${live ? 'Live' : 'Last dispatch'} ${a.task || ''} [${a.mode}]: ${items.filter(Boolean).join(', ')}.`;
+}
 function link(p, cwd) {
   if (p.path && !path.isAbsolute(p.path)) {
     const resolved = path.resolve(cwd, p.path),
@@ -133,6 +148,7 @@ export function resultsText(s, cwd) {
       : '';
   return [
     title,
+    activityLine(s),
     final,
     ...cards,
     unfinished.join('\n'),

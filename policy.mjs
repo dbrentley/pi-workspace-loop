@@ -10,6 +10,8 @@ import { invocation } from './execution.mjs';
 import { browserCall, localBrowserAllowed, newWorkspaceFile } from './local-checks.mjs';
 import { codeObservation, replayReason } from './recovery.mjs';
 import { offlineTask } from './scope.mjs';
+import { isAbsolute } from 'node:path';
+import { workspaceOnly, workspaceOutput } from './boundary.mjs';
 
 export const builtinRead = (name) => ['read', 'grep', 'ls', 'find'].includes(name);
 export function policy(s, e, ctx, turn, tools) {
@@ -20,6 +22,16 @@ export function policy(s, e, ctx, turn, tools) {
   const block = (reason) => ({ reason });
   const known = tools.find((t) => t.name === name)?.annotations;
   const local = browserCall(e);
+  const strict = workspaceOnly(s);
+  const fileTool = ['write', 'edit'].includes(name);
+  const destination = local?.args?.filePath ?? input?.filePath;
+  if (
+    (fileTool && !workspaceOutput(input?.path, cwd)) ||
+    (destination != null && (!workspaceOutput(destination, cwd) || (strict && !isAbsolute(destination))))
+  )
+    return block(
+      'Workspace boundary: use a regular, unlinked workspace file. Browser output paths must be absolute inside this workspace. Do not clean up external files.',
+    );
   // A prerequisite edit can invalidate the board mid-turn. It must never
   // relax the scope of the dispatch that issued that edit.
   const offline = turn.offline || offlineTask(s);
@@ -68,6 +80,7 @@ export function policy(s, e, ctx, turn, tools) {
     !s.design &&
     !webMode(s) &&
     (s.quarantine ||
+      strict ||
       offline ||
       s.workflow?.stage === 'audit' ||
       /\boffline\b|do not start live/i.test([s.goal, s.scope, s.criteria].join(' ')));
@@ -108,6 +121,21 @@ export function policy(s, e, ctx, turn, tools) {
     !(webMode(s) && webAllowed(e, pages))
   )
     return block('Repair the previous report with a fresh inspection before changing anything else.');
+  if (
+    strict &&
+    !fileTool &&
+    !builtinRead(name) &&
+    !wrapper &&
+    !workspacePage &&
+    !browsing &&
+    !(name === 'bash' && searchOnly(input.command)) &&
+    !(inspection && !destination && (name === 'codemode' || name.startsWith('mcp__')))
+  )
+    return {
+      detour: 'workspace',
+      reason:
+        'Workspace-only request. Skip cleanup and opaque commands. Use built-in tools, a direct isolated node tests/file.cjs if available, or a fresh workspace browser page. Do not retry this method.',
+    };
   if (consequential(name, input))
     return {
       pause: !s.quarantine,
