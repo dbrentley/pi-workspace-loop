@@ -35,6 +35,7 @@ export function watchWork(s, turn, previous) {
     milestones: prior?.milestones || new Set(saved?.revision === turn.version ? saved?.keys : []),
     paths: new Map(),
     recent: [],
+    refused: 0,
     total: 0,
     repeat: 0,
   };
@@ -144,8 +145,16 @@ export function observeResult(s, turn, e, cwd, originalCommand, browser) {
       .join('\n')
       .trim();
     if (body) {
-      const output = browser ? body.replace(/\buid=\d+_/g, 'uid=') : body;
-      w.batch.observed ||= novel(w, hash(`${browser?.op || name}\0${output}`));
+      const output = browser
+        ? body
+            .replace(/^Script completed\s+Wall time [\d.]+ seconds\s+Output:\s*/, '')
+            .replace(/\buid=\d+_/g, 'uid=')
+            .replace(/\[Loop receipt [a-f0-9]+ from [^\n]+\]$/, '')
+            .trim()
+        : body;
+      const fresh = novel(w, hash(`${browser?.op || name}\0${output}`));
+      if (browser && fresh) w.batch.interfaceChange = true;
+      w.batch.observed ||= fresh;
     }
     return;
   }
@@ -195,6 +204,7 @@ export function finishBatch(s, turn) {
     return;
   if (batch.advanced) {
     recent.length = 0;
+    turn.watch.refused = 0;
     stats.pressure = 0;
   } else {
     // A one-line novelty between two huge repeated batches must not erase
@@ -202,8 +212,30 @@ export function finishBatch(s, turn) {
     recent.push(4 * batch.fresh - batch.chars);
     if (recent.length > 8) recent.shift();
     const useful = batch.chars ? batch.fresh >= batch.chars / 4 : batch.observed;
-    if (!useful) stats.pressure += Math.max(1, Math.min(2, batch.tokens / 16000));
-    else if (recent.reduce((a, b) => a + b, 0) >= 0) stats.pressure = Math.max(0, stats.pressure - 2);
+    const charge = Math.max(1, Math.min(3, batch.tokens / 16000));
+    // Changing searches between refusals used to erase all pressure. A real
+    // measurement or new file coverage can pay this debt; grep churn cannot.
+    if (batch.denied) turn.watch.refused += charge;
+    else if ((batch.fresh && useful) || batch.interfaceChange)
+      turn.watch.refused = Math.max(0, turn.watch.refused - 2);
+    if (!useful || batch.denied) stats.pressure += charge;
+    else if (recent.reduce((a, b) => a + b, 0) >= 0)
+      stats.pressure = Math.max(turn.watch.refused, stats.pressure - 2);
+  }
+  // After a refused UI route, fresh helper edits and searches alone can
+  // never satisfy browser acceptance. Bound that detour, not real journeys.
+  const w = turn.watch;
+  if (w.ui) {
+    if (batch.interfaceChange) {
+      w.blind = 0;
+      w.uiDenials = 0;
+    } else {
+      if (batch.denied) w.uiDenials = (w.uiDenials || 0) + 1;
+      if (w.uiDenials >= 2) {
+        w.blind = (w.blind || 0) + Math.max(0.5, Math.min(1.5, batch.tokens / 24000));
+        stats.pressure = Math.max(stats.pressure, w.blind);
+      }
+    }
   }
   const mode = stats.pressure >= 9 ? 'yield' : stats.pressure >= 4 ? 'focus' : 'work';
   if (mode === stats.mode) return;
@@ -222,6 +254,21 @@ export function guidance(s, turn) {
   if (!turn || turn.proposal || turn.version !== (s.goalVersion || 0)) return;
   const { stats, timeout, staleEdit, batch } = turn.watch;
   const hints = [];
+  if (turn.schemaRepair) {
+    const ids = turn.seen.slice(-12).map((r) => r.digest);
+    hints.push(
+      'Correct only loop_checkpoint using Pi’s validation error. No more work calls. ' +
+        (turn.task
+          ? 'Use result, summary, evidence (array of ID strings), and next for working. Omit sources and unsupported keys. Available IDs: ' +
+            ids.join(', ')
+          : 'Use only fields required by this stage.') +
+        ' If no valid report is possible, end with a brief diagnosis.',
+    );
+  }
+  if (turn.watch.blind && stats.mode === 'focus')
+    hints.push(
+      'No new UI observation since repeated refusals. Stop writing launchers. Use the scoped workspace tab, take_snapshot or take_screenshot now, or report the exact UI gap.',
+    );
   if (batch.launcherMissing)
     hints.push(
       'The isolated check cannot see the browser launcher. Do not repeat it or alter isolation. For a required UI check, use the scoped Chrome new_page route; otherwise target the current non-UI check.',

@@ -26,6 +26,11 @@ export function iterationPrompt(s, turn, cwd) {
         JSON.stringify(s.workflow.sources.map((v) => [v.ref, v.summary])).slice(0, 6000);
   } else if (s.workflow) prompt = flowPrompt(s, webMode(s) ? webPrompt(s) : '', cwd, turn.native);
   else prompt = webMode(s) ? webPrompt(s) : legacyPrompt(s);
+  if (turn.statusTools?.length)
+    prompt +=
+      '\nAvailable annotated read-only candidates (check relevance and scope, not permission or proof): ' +
+      turn.statusTools.join(', ') +
+      '. Inspect the relevant signature directly. A bridge diagnostic is not an active workload identity.';
   if (s.keptFiles?.length)
     prompt +=
       '\nRecovered files kept as-is: ' +
@@ -44,10 +49,11 @@ export function iterationPrompt(s, turn, cwd) {
     prompt +=
       '\nRespect existing permissions. No credentials in reports, out-of-workspace diagnostics or killing by name.';
     const active = s.workflow?.tasks.find((t) => t.id === turn.task);
-    const browser = active && criteriaFor(s, active, cwd).some((c) => c.kind === 'browser');
+    const browser =
+      active && criteriaFor(s, active, cwd).some((c) => ['browser', 'screenshot', 'pixels'].includes(c.kind));
     if (workspaceOnly(s))
       prompt +=
-        '\nWorkspace-only: use built-in read/grep/find/ls and targeted edit/write. No external cleanup, implicit temp paths, arbitrary shell or inline code.' +
+        '\nWorkspace-only: use built-in read/grep/find/ls and targeted edit/write. No external cleanup, implicit temp paths, arbitrary shell or custom inline code.' +
         (browser
           ? ' Use absolute workspace destinations for screenshots.'
           : ' Use direct isolated Node fixtures when available.');

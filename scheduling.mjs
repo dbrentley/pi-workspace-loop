@@ -84,7 +84,7 @@ export function rootMessage({ task, count }) {
 }
 // On a new attempt retain findings as history, never as the new work order.
 // This concerns controller exhaustion, not a pause or a missing human input.
-export function resetAttempt(s, task, reason) {
+export function resetAttempt(s, task, reason, deferred = false) {
   if (
     !/^(?:Four attempts without verified progress|Workflow needs attention|Controller stopped repeated )/.test(
       reason,
@@ -96,6 +96,7 @@ export function resetAttempt(s, task, reason) {
   delete task.lastFinding;
   delete task.detours;
   delete task.investigations;
+  if (deferred) return;
   s.reportRepair = false;
   s.next = `Recheck ${task.id} against its current acceptance only. Discard the failed method. Use the smallest current check, not a rebuild.`;
 }
@@ -126,6 +127,7 @@ export function retryRoot(s, resume = false, note = '') {
   if (resume) {
     delete task.detours;
     delete task.investigations;
+    if (task.identityGap) task.identityGap.attempt = 0;
   }
   delete task.blocker;
   s.stalls = 0;

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { localPath } from './execution.mjs';
 import { version } from './evidence.mjs';
+import { probeCall } from './visual.mjs';
 
 // Code mode is only a transport: a single literal call, never eval. Pi models
 // often write {url:"..."}; quote identifier keys, never expressions or values.
@@ -53,13 +54,14 @@ export function localBrowserAllowed(call, pages, cwd) {
     (page.file && (version(page.file, cwd) !== page.version || !call.name.startsWith(page.namespace)))
   )
     return false;
+  if (probeCall(call)) return !!page.file && !!page.version;
   const keys = {
     take_snapshot: ['verbose'],
     list_console_messages: ['pageSize', 'pageIdx', 'types'],
     click: ['uid'],
     press_key: ['key'],
     wait_for: ['text', 'timeout', 'visible'],
-    take_screenshot: ['filePath', 'format', 'quality', 'fullPage'],
+    take_screenshot: ['filePath', 'format', 'quality', 'fullPage', 'uid'],
   }[op];
   if (!Array.isArray(keys) || !Object.keys(a).every((k) => k === 'pageId' || keys.includes(k))) return false;
   if (op === 'take_screenshot' && a.filePath) {

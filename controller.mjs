@@ -53,7 +53,8 @@ import { begin, checkpointView, continueRun, revise } from './commands.mjs';
 import { iterationPrompt } from './prompts.mjs';
 import { policy } from './policy.mjs';
 import { settleTurn } from './settlement.mjs';
-import { refreshEvidence, version, invocationId } from './evidence.mjs';
+import { refreshEvidence, version, invocationId, current, criteriaFor } from './evidence.mjs';
+import { probeCall, visualChecks } from './visual.mjs';
 import { invocation } from './execution.mjs';
 import { record } from './ledger.mjs';
 import { checkpointName, checkpointTool } from './checkpoint.mjs';
@@ -70,7 +71,7 @@ import {
 } from './supervisor.mjs';
 export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
-const controllerVersion = '3.0.2';
+const controllerVersion = '3.0.3';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -251,6 +252,27 @@ export function registerLoop(pi, openStore = store) {
       };
       cache = undefined;
       watchWork(s, turn, priorWork);
+      const task = s.workflow?.tasks.find((t) => t.id === turn.task);
+      if (task && !inspectFirst && !s.reportRepair && !webMode(s) && !s.design) {
+        const checks = criteriaFor(s, task, ctx.cwd);
+        turn.watch.ui = checks.some((c) => ['browser', 'screenshot', 'pixels'].includes(c.kind));
+        if (checks.some((c) => c.kind === 'running')) {
+          turn.statusTools = pi
+            .getAllTools()
+            .filter(
+              ({ name, annotations: a }) =>
+                a?.readOnlyHint === true &&
+                !a.destructiveHint &&
+                /^mcp__\w+__\w*(?:status|runtime|worker|runner|script|service|process|telemetry|character)\w*$/i.test(
+                  name,
+                ) &&
+                !/(?:start|reload|deploy|eval|bridge|update|stop|delete)/i.test(name) &&
+                !task.identityGap?.methods.includes(name),
+            )
+            .map((t) => t.name)
+            .slice(0, 12);
+        }
+      }
       s.inFlight = true;
       record(s, 'dispatch', {
         stage: s.design?.stage || s.workflow?.stage,
@@ -358,6 +380,21 @@ export function registerLoop(pi, openStore = store) {
       (work ? Math.min(48000, budget) : budget) - (hint ? hint.length + 200 : 0),
       work,
     );
+    // A read hook sees the file before projection. Only a frame actually
+    // included for a vision-capable model can support a visual review.
+    if (inRun && ctx.model?.input?.includes('image')) {
+      for (const m of projection?.messages || e.messages) {
+        if (
+          m.role !== 'toolResult' ||
+          m.toolName !== 'read' ||
+          !m.toolCallId ||
+          !m.content?.some?.((x) => x.type === 'image' && x.data)
+        )
+          continue;
+        const r = turn.seen.findLast((r) => r.imageCall === m.toolCallId);
+        if (r) r.presented = true;
+      }
+    }
     if (!hint) return projection;
     // Feedback is transient. Never append synthetic user instructions to the session.
     return {
@@ -378,7 +415,7 @@ export function registerLoop(pi, openStore = store) {
       // Invalid tool names/arguments can fail in Pi before tool_call, so no
       // terminating gate result reaches the host. Never pay for that forever.
       if (turn.cutout && !turn.failure && !turn.proposal && turn.version === (s.goalVersion || 0)) {
-        if (turn.fenced)
+        if (turn.fenced && !turn.schemaRepair)
           return end(
             'paused',
             'Controller could not close the tool batch. No new authority is needed.',
@@ -391,7 +428,9 @@ export function registerLoop(pi, openStore = store) {
       turn.batchCalls = 0;
       turn.batchMayMutate = false;
       delete turn.checkpointCall;
+      delete turn.requestedCheckpoint;
       delete turn.lookup;
+      delete turn.scoped;
     }
   });
   pi.on('tool_call', (e) => {
@@ -412,6 +451,7 @@ export function registerLoop(pi, openStore = store) {
           terminate: !!turn.cutout,
           reason: 'Use loop_checkpoint alone after the work and its measurements.',
         };
+      delete turn.requestedCheckpoint;
       turn.checkpointCall = e.toolCallId;
       return;
     }
@@ -419,6 +459,7 @@ export function registerLoop(pi, openStore = store) {
     if (decision.reason) {
       if (decision.pause) end('paused', decision.reason, true);
       else if (!turn.investigating) {
+        turn.watch.batch.denied = true;
         const cut = denyRoute(turn, decision.detour || 'unproductive', e);
         if (turn.task && !turn.inspectFirst && !s.reportRepair)
           repeatedMethod(turn, 'repeatDenial', turn.route.last);
@@ -437,6 +478,14 @@ export function registerLoop(pi, openStore = store) {
       };
     }
     turn.batchCalls++;
+    if (decision.scoped && e.toolCallId && turn.batchSize <= 1) {
+      const key = JSON.stringify(browserCall(e));
+      if (turn.batchCalls === 1 && !e.parentToolCallId)
+        turn.scoped = { id: e.toolCallId, key, before: turn.seen };
+      else if (turn.batchCalls === 2 && e.parentToolCallId === turn.scoped?.id && turn.scoped?.key === key)
+        turn.scoped.child = e.toolCallId;
+      else delete turn.scoped;
+    } else delete turn.scoped;
     if (!decision.mutating) return;
     turn.batchMayMutate = true;
     turn.possiblyChanged = true;
@@ -561,6 +610,36 @@ export function registerLoop(pi, openStore = store) {
       turn.seen = turn.lookup.before.filter((r) => reusable(r, ctx.cwd));
       delete turn.lookup;
     }
+    const scope = turn.scoped;
+    const scoped =
+      !!scope &&
+      !!e.toolCallId &&
+      (scope.id === e.toolCallId || scope.child === e.toolCallId) &&
+      scope.key === JSON.stringify(local) &&
+      !e.isError &&
+      turn.version === (s.goalVersion || 0);
+    if (
+      scoped &&
+      recorded &&
+      local.op === 'take_screenshot' &&
+      local.args.filePath &&
+      active &&
+      name === local.name &&
+      visualChecks(active).some((c) => c.kind === 'screenshot')
+    ) {
+      const grant = localPages.get(local.args.pageId);
+      const path = localPath(local.args.filePath, ctx.cwd),
+        stamp = path && version(path, ctx.cwd);
+      if (stamp && grant?.version && grant.version === version(grant.file, ctx.cwd)) {
+        const capture = {
+          path,
+          revision: turn.version,
+          versions: { [path]: stamp, [grant.file]: grant.version },
+        };
+        active.captures = [...(active.captures || []).filter((c) => c.path !== path), capture].slice(-64);
+        turn.watch.batch.interfaceChange = turn.watch.batch.observed = true;
+      }
+    }
     observeResult(s, turn, e, ctx.cwd, confined ? sandbox.cmd : undefined, local);
     if (recorded && !persist()) return;
     if (name === 'tool_search') {
@@ -586,18 +665,28 @@ export function registerLoop(pi, openStore = store) {
     }
     if (!reconcile(e, p)) return;
     if (turn.batchMayMutate && (turn.batchCalls !== 1 || !['bash', 'powershell'].includes(name))) {
-      turn.seen = [];
+      // A scoped action supersedes UI state, not unchanged files. Never
+      // restore DOM or live status observations from before an interaction.
+      turn.seen =
+        scoped && !e.parentToolCallId
+          ? scope.before.filter((r) => (r.kind === 'read' || r.isolated) && reusable(r, ctx.cwd))
+          : [];
       return;
     }
     const page = local?.args?.pageId,
       url = pages.get(page),
       file = localPages.get(page);
+    const pixels = scoped && probeCall(local) && !!file;
     const localRead =
       name === 'codemode' &&
       file &&
-      ['take_snapshot', 'list_console_messages', 'wait_for'].includes(local.op);
+      (pixels || ['take_snapshot', 'list_console_messages', 'wait_for'].includes(local.op));
     if (file && version(file.file, ctx.cwd) !== file.version) return;
     const files = file ? [file.file] : [];
+    const capture =
+      name === 'read' &&
+      active?.captures?.find((c) => c.path === p && c.revision === turn.version && current(c, ctx.cwd));
+    if (capture) files.push(...Object.keys(capture.versions));
     const script = confined ? sandbox.script : invocation(input?.command, ctx.cwd);
     if (['bash', 'powershell'].includes(name) || page) {
       files.push(
@@ -627,6 +716,8 @@ export function registerLoop(pi, openStore = store) {
       url,
       page,
       interacted: interactions.has(page),
+      pixels,
+      capture: !!capture,
       filtered:
         local?.op === 'list_console_messages' &&
         (local.args.pageIdx > 0 ||
@@ -662,13 +753,14 @@ export function registerLoop(pi, openStore = store) {
       receipt(
         localRead ? local.name : observation?.name || name,
         e,
-        confined ? { ...input, command: sandbox.cmd } : observation?.input || input,
+        confined ? { ...input, command: sandbox.cmd } : localRead ? local.args : observation?.input || input,
         ctx.cwd,
         meta,
       );
     if (!r) return;
     if (!child) {
       if (e.parentToolCallId) r.parent = e.parentToolCallId;
+      if (r.image) r.imageCall = e.toolCallId;
       if (localRead || observation?.name) r.name = 'codemode';
       if (active && r.subject && r.fullRead)
         turn.inspectedFiles = [...new Set([...(turn.inspectedFiles || []), r.subject])].slice(-12);
@@ -697,7 +789,11 @@ export function registerLoop(pi, openStore = store) {
       flushUsage(s, turn);
       if (tokens && !persist()) return;
     }
-    turn.batchSize = e.message.content?.filter((x) => x.type === 'toolCall').length || 0;
+    delete turn.schemaRepair;
+    const calls = e.message.content?.filter((x) => x.type === 'toolCall') || [];
+    turn.batchSize = calls.length;
+    if (turn.native && calls.length === 1 && calls[0].name === checkpointName)
+      turn.requestedCheckpoint = calls[0].id;
     turn.failure = failureOf(e.message);
     turn.last =
       e.message.stopReason === 'stop'
@@ -708,8 +804,25 @@ export function registerLoop(pi, openStore = store) {
             .trim()
         : '';
   });
-  pi.on('turn_end', () => {
+  pi.on('turn_end', (e) => {
     if (!owned || !inRun || turn.watch.batch.closed) return;
+    // Pi rejects malformed arguments before tool_call. Grant a bounded
+    // checkpoint-only correction, never another workspace action or credit.
+    if (
+      turn.requestedCheckpoint &&
+      !turn.failure &&
+      !turn.proposal &&
+      turn.version === (s.goalVersion || 0) &&
+      e?.toolResults?.length === 1 &&
+      e.toolResults[0].toolCallId === turn.requestedCheckpoint &&
+      e.toolResults[0].toolName === checkpointName &&
+      e.toolResults[0].isError &&
+      (turn.schemaFailures || 0) < 2
+    ) {
+      turn.schemaFailures = (turn.schemaFailures || 0) + 1;
+      turn.schemaRepair = true;
+      record(s, 'checkpoint-repair', { task: turn.task, attempt: turn.schemaFailures });
+    }
     // Pi's continue:false cannot stop natural tool continuation. Fence the
     // next batch, allowing a final standalone checkpoint, without ctx.abort().
     const mode = finishBatch(s, turn);

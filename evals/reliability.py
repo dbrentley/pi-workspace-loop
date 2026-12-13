@@ -14,7 +14,7 @@ import threading
 import time
 
 EXTENSION = Path(__file__).resolve().parents[1] / 'index.ts'
-NATIVE = ('native', 'mixed', 'workspace', 'lookup', 'worker', 'local_ui')
+NATIVE = ('native', 'mixed', 'workspace', 'lookup', 'worker', 'local_ui', 'malformed', 'visual')
 WORK = 'Start the billing worker. Check whether it is already running so there is no duplicate.'
 # Disposable Pi tools. No MCP server, account, real worker or external action.
 WORKER_FIXTURE = '''
@@ -35,17 +35,18 @@ export default function(pi) {
 '''
 # A scripted transport, not a browser or any claim about rendered behavior.
 UI_FIXTURE = '''
-import {appendFileSync} from 'node:fs';
+import {appendFileSync,writeFileSync} from 'node:fs';
 export default function(pi) {
   let clicked=false;
-  for (const op of ['new_page','click','take_snapshot','list_console_messages']) {
+  for (const op of ['new_page','click','take_snapshot','list_console_messages','take_screenshot','evaluate_script']) {
     pi.registerTool({name:'mcp__chrome__'+op,label:op,description:'Test only: '+op,
-      parameters:{type:'object',properties:{url:{type:'string'},pageId:{type:'number'},uid:{type:'string'}}},
+      parameters:{type:'object',properties:{url:{type:'string'},pageId:{type:'number'},uid:{type:'string'},filePath:{type:'string'},function:{type:'string'}}},
       annotations:{readOnlyHint:op==='take_snapshot'||op==='list_console_messages'},
       async execute(_,a) {
         appendFileSync('observed.log',op+'\\n');
         if(op==='click' && a.pageId===5 && a.uid==='1_1') clicked=true;
-        const text=op==='new_page' ? '## Pages\\n5: Example ('+a.url+') [selected]' :
+        if(op==='take_screenshot') writeFileSync(a.filePath,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC', 'base64'));
+        const text=op==='evaluate_script'?JSON.stringify({canvasPixels:[['preview',118,72,true]]}): op==='new_page' ? '## Pages\\n5: Example ('+a.url+') [selected]' :
           op==='list_console_messages' ? '## Console messages\\n<no console messages found>' : clicked?'Success':'uid=1_1 button Play';
         return {content:[{type:'text',text}], details:{}};
       }});
@@ -101,12 +102,26 @@ class Model(http.server.BaseHTTPRequestHandler):
             server.native &= cp in offered and cp in str(msgs)
             read = ('read', {'path': 'calendar.txt'})
             source = ('read', {'path': 'RULES.md'})
-            if case == 'local_ui':
+            if case in ('local_ui','visual'):
                 def chrome(op, **args):
                     code = 'return await tools.mcp__chrome__' + op + '(' + json.dumps(args) + ');'
                     return ('codemode', {'code': code})
                 ids = re.findall(r'Loop receipt (\w+)', str(msgs))
-                if stage == 'intake':
+                if case == 'visual':
+                    file = server.root / 'workspace/preview.png'
+                    if stage == 'intake':
+                        task = dict(id='T1', outcome='Visual acceptance', requirement='Review the rendered UI',
+                                    acceptance='Capture a screenshot. Preview canvas pixel-checked as drawn.', dependsOn=[],offline=True)
+                        steps = [(cp,dict(result='specified',summary='Specified visual checks',tasks=[task]))]
+                    elif stage == 'execute':
+                        probe = re.search(r'\(\)=>\{let total=0;.*?return \{canvasPixels:rows\}\}', json.dumps(msgs))[0]
+                        steps = [chrome('new_page',url=(file.parent/'index.html').as_uri()),
+                                 chrome('take_screenshot',pageId=5,filePath=str(file)), ('read',dict(path=file.name)),
+                                 chrome('evaluate_script',pageId=5,function=probe),
+                                 (cp,dict(result='verified',summary='Read screenshot and one drawn preview', evidence=ids[-2:]))]
+                    else:
+                        steps = [('read',dict(path=file.name)),(cp,dict(result='complete',summary='Inspected the current screenshot',evidence=ids[-1:]))]
+                elif stage == 'intake':
                     task = dict(id='T1', outcome='Verify offline browser controls for index.html', requirement='Observe the interface',
                                 acceptance='In the offline browser click Play, see Success and zero console messages.', dependsOn=[])
                     steps = [(cp, dict(result='specified', summary='Specified UI verification', tasks=[task]))]
@@ -163,6 +178,17 @@ class Model(http.server.BaseHTTPRequestHandler):
                         ids = [history_id for k,d in history if k == 'report' for history_id in d['proof']
                                if history_id in str(msgs)] + ids
                     steps += [read, (cp, dict(result='verified', summary='Probe passed and file shows July', evidence=ids[-2:]))]
+            elif case == 'malformed' and stage == 'execute':
+                # Real schema failure before tool_call on the final reporting turn.
+                ids = re.findall(r'Loop receipt (\w+)', str(msgs))
+                valid = dict(result='verified', summary='Observed July', evidence=ids[:1])
+                if 'Correct only loop_checkpoint' in str(msgs):
+                    server.repaired = True
+                    steps = [(cp, valid)] * (count + 1)
+                elif 'Investigation closed.' in str(msgs):
+                    steps = [(cp, dict(valid, sources=[dict(id='S1',summary='Given',match=RULE,note='invalid')]))] * (count + 1)
+                else:
+                    steps = [('write',dict(path='calendar.txt',content='July')),read] + [('ls',dict(path='.'))]*15
             elif case == 'mixed' and i == 2:
                 # A disobedient model alternates ranges, ignores focus feedback,
                 # and even tries another mixed batch after the dispatch is closed.
@@ -280,7 +306,7 @@ def run(case):
         project.mkdir()
         cfg.mkdir()
         (project / 'RULES.md').write_text(RULE)
-        if case in ('worker','local_ui'):
+        if case in ('worker','local_ui','visual'):
             (root / 'fixture.mjs').write_text(WORKER_FIXTURE if case == 'worker' else UI_FIXTURE)
             (project / 'index.html').write_text('<button>Play</button>')
         if case == 'lookup':
@@ -291,7 +317,7 @@ def run(case):
         (project / 'log.txt').write_text('\n'.join(f'line {i}: ' + 'x' * 64 for i in range(60)))
         (project / 'check.cjs').write_text("require('node:fs').appendFileSync('partial.txt','attempted');process.exit(7)")
         provider = dict(baseUrl=f'http://127.0.0.1:{server.server_port}/v1', api='openai-completions', apiKey='fixture',
-                        models=[dict(id='fixture', name='fixture', contextWindow=64000, maxTokens=4096)])
+                        models=[dict(id='fixture', name='fixture', contextWindow=64000, maxTokens=4096, input=['text','image'] if case=='visual' else ['text'])])
         (cfg / 'models.json').write_text(json.dumps({'providers': {'fixture': provider}}))
         (cfg / 'settings.json').write_text(json.dumps({'retry': {'enabled': False}}))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -299,7 +325,7 @@ def run(case):
         command = cli + ['--agent-dir', str(cfg), '--offline', '--no-mcp', '--no-skills', '--no-context-files',
                          '--no-session', '--mode', 'rpc', '--provider', 'fixture', '--model', 'fixture',
                          *([] if case in NATIVE else ['--tools', 'read,bash,write']), '-e', str(EXTENSION)]
-        if case in ('worker','local_ui'):
+        if case in ('worker','local_ui','visual'):
             command += ['--tools', '+codemode', '-e', str(root / 'fixture.mjs')]
         env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PI_SKIP_VERSION_CHECK='1')
         with subprocess.Popen(command, cwd=project, env=env, text=True, encoding='utf-8',
@@ -315,6 +341,8 @@ def run(case):
                 goal = '/loop start --iterations=6 Create calendar.txt from RULES.md.'
                 if case == 'worker':
                     goal = '/loop start --iterations=5 ' + WORK
+                if case == 'visual':
+                    goal = '/loop start --iterations=5 Review the offline visual interface. Do not change files outside this workspace.'
                 if case == 'local_ui':
                     goal = '/loop start --iterations=5 Test the offline browser controls. Do not change files outside this workspace.'
                 if case == 'mandatory':
@@ -371,6 +399,17 @@ def run(case):
                     assert any(c['kind'] == 'run' and c['path'] == 'tests/probe.cjs' and c['receipts'] for c in task['verifiedCriteria'])
                     assert s['usage']['totalTokens'] == 1300 * sum(server.counts.values())
                     print('Failed lookup, one probe, independent audit:', server.counts, 'isolated:', isolated, flush=True)
+                elif case == 'visual':
+                    assert s['phase']=='complete' and server.counts == {1:1,2:5,3:2}, (msg,server.trace)
+                    assert (project/'observed.log').read_text().splitlines()==['new_page','take_screenshot','evaluate_script']
+                    task=s['workflow']['tasks'][0]
+                    assert [c['kind'] for c in task['verifiedCriteria']]==['screenshot','pixels']
+                    assert len(task['proof'])==2 and all(p['versions']['index.html'] for p in task['proof'])
+                elif case == 'malformed':
+                    assert s['phase'] == 'complete' and server.repaired and s['i'] == 3, (msg,server.trace)
+                    assert sum(k == 'checkpoint-repair' for k,_ in log) == 1
+                    assert sum(k == 'intent' for k,_ in log) == sum(k == 'verified' for k,_ in log) == 1
+                    assert calendar.read_text() == 'July' and not s.get('pendingEffects')
                 elif case == 'local_ui':
                     assert s['phase'] == 'complete' and server.repaired and server.native, (msg, server.trace)
                     assert server.counts == {1: 1, 2: 7, 3: 2}, server.trace

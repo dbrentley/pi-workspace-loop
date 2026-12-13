@@ -151,6 +151,42 @@ test('ordinary pause and real missing-input blockers retain their own useful han
   assert.ok(!s.next.includes('121–351'));
 });
 
+test('explicit resume restores an exhausted sibling without taking over pending work or a genuine input hold', (t) => {
+  const { s, trip, cwd, current } = board(t);
+  s.workflow.tasks = [
+    trip,
+    { ...trip, id: 'T14', blocker: 'Permission/input needed: private source' },
+    {
+      ...current,
+      state: 'doing',
+      id: 'T4',
+      proof: [],
+      operatorRevision: undefined,
+      outcome: 'Take screenshots',
+    },
+  ];
+  s.workflow.active = 'T4';
+  s.phase = 'paused';
+  s.reason = 'Controller could not close the tool batch. No new authority is needed.';
+  s.i = 101;
+  s.inFlight = true;
+  s.pendingEffects = {
+    opaque: true,
+    paths: ['a.cjs', 'b.cjs'],
+    operations: [{ tool: 'codemode', result: 'returned', id: 'op' }],
+  };
+  const after = continueRun(s, '', cwd);
+  assert.ok(after.needsInspection);
+  assert.deepEqual(after.pendingEffects, s.pendingEffects);
+  assert.equal(after.workflow.active, 'T4');
+  const [sibling, manual] = after.workflow.tasks;
+  assert.equal(sibling.state, 'todo');
+  assert.equal(sibling.remaining, undefined);
+  assert.equal(sibling.previousAttempt.remaining, stale);
+  assert.equal(manual.state, 'blocked');
+  assert.equal(manual.remaining, stale);
+});
+
 test('legacy constraints stay before the relevant amendment, never after it; newest matching instruction wins', (t) => {
   const { s, cwd, current, trip } = board(t);
   const active = taskGoal(s, current);
@@ -249,6 +285,116 @@ test('the named active workload must be identified as running in the same observ
   );
   assert.throws(() => verify(observation({ ...running, xp: 30, next: { xp: 31 } })), /XP/);
   assert.doesNotThrow(() => verify(observation({ ...running, xp: 30 }), observation({ ...running, xp: 31 })));
+});
+
+test('a live named runtime is alternate evidence, never a bridge, saved slot, ambiguous owner or start clearance', (t) => {
+  const { s, current, verify, cwd } = board(t);
+  const runtime = { script_name: 'basic-leveling.js', running: true };
+  const live = { character: 'Aria', online: true, runtime };
+  const good = observation(live, query, 'mcp__workspace__get_runtime');
+  assert.throws(() => verify(observation(live, query, 'mcp__workspace__al_bridge_status')), /running/);
+  assert.throws(() => verify(observation({ ...live, runtime: { ...runtime, error: 'stale' } })), /running/);
+  const binding = verify(good).criteria.find((c) => c.kind === 'running');
+  assert.ok(binding.identity);
+  for (const bad of [
+    { ...live, runtime: null, assignment: runtime },
+    { ...live, bridge: runtime, runtime: null },
+    { ...live, runtime: { ...runtime, character: 'Bob' } },
+    { ...live, code_running: false },
+    { ...live, script: 'other' },
+    { ...live, runtime: { ...runtime, offline: true } },
+    { ...live, runtime: { ...runtime, running: false } },
+    { ...live, online: false },
+    { ...live, runtime: { ...runtime, instances: 2 } },
+    { ...live, runtime: { script_name: runtime.script_name }, code_running: true },
+  ])
+    assert.throws(() => verify(observation(bad)), /running/);
+  const event = {
+    toolName: 'mcp__workspace__start_script',
+    input: { character: 'Aria', script: 'basic-leveling.js' },
+  };
+  s.workflow.active = current.id;
+  current.state = 'doing';
+  assert.match(
+    policy(
+      s,
+      event,
+      { cwd },
+      {
+        seen: [observation({ ...live, runtime: { ...runtime, running: false } })],
+        pages: new Map(),
+        localPages: new Map(),
+      },
+      [],
+    ).reason,
+    /duplicate/,
+  );
+});
+
+test('Shelly 664: two inconclusive status reports release independent work; no identity, start or credit inferred', (t) => {
+  const { s, current, trip, cwd } = board(t);
+  s.phase = 'active';
+  s.workflow.active = current.id;
+  current.state = 'doing';
+  current.proof = [];
+  delete current.verifiedCriteria;
+  trip.state = 'todo';
+  for (let i = 1; i <= 2; i++) {
+    s.i++;
+    const r = observation({ ...status, uptime: i });
+    finishWorkflow(
+      s,
+      {
+        task: 'T24',
+        taskResult: 'working',
+        action: 'Host online, script identity unknown ' + i,
+        remaining: 'Obtain script identity from the active runtime ' + i,
+        checks: [{ tool: r.name, id: r.digest, note: 'Observed host only' }],
+      },
+      [r],
+      { cwd, native: true },
+    );
+    if (i === 1) assert.match(flowPrompt(s, '', cwd, true), /get_worker.*different|different.*get_worker/i);
+  }
+  assert.equal(current.state, 'blocked');
+  assert.match(current.blocker, /duplicate/);
+  assert.equal(s.phase, 'active');
+  assert.ok(!current.verifiedCriteria);
+  scheduleTask(s);
+  assert.equal(s.workflow.active, 'T13');
+});
+
+test('a second authorized runtime query resolves a missing identity, but the audit must see it again', (t) => {
+  const { s, current, cwd } = board(t);
+  s.workflow.tasks = [current];
+  s.workflow.active = current.id;
+  s.phase = 'active';
+  current.state = 'doing';
+  current.proof = [];
+  delete current.verifiedCriteria;
+  const first = observation(status),
+    second = observation({ ...status, runtime: { script: 'basic-leveling.js', state: 'active' } });
+  for (const [taskResult, r] of [
+    ['working', first],
+    ['verified', second],
+  ]) {
+    finishWorkflow(
+      s,
+      {
+        task: 'T24',
+        taskResult,
+        action: 'Measured runtime status.',
+        remaining: 'Identify the running script.',
+        checks: [{ tool: r.name, id: r.digest, note: 'Status' }],
+      },
+      [r],
+      { cwd, native: true },
+    );
+  }
+  assert.equal(current.state, 'verified');
+  assert.ok(!current.identityGap);
+  assert.throws(() => verifyAudit(s, [first], [first], cwd), /running/);
+  assert.doesNotThrow(() => verifyAudit(s, [second], [second], cwd));
 });
 
 test('activation checks apply to named workers generally, not a question, a simulation or a prohibition', (t) => {

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { start, store, hash, receipt, proofOf } from './core.mjs';
 import { selectTask, validateTasks, sourcesFor } from './workflow.mjs';
 import { registerLoop } from './controller.mjs';
+import { canvasProbe, visualChecks, pixelRows } from './visual.mjs';
 
 function run(t, configure, native = false) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1800000000000 });
@@ -46,6 +47,7 @@ function run(t, configure, native = false) {
     notifications = [];
   const ctx = {
     cwd,
+    model: { input: ['text', 'image'] },
     sessionManager: {
       getBranch: () => [],
       getSessionDir: () => cwd,
@@ -457,6 +459,92 @@ test('a masked timeout receives no receipt and survives the investigation cutoff
   assert.ok(f.call('write', { path: 'app.txt', content: 'no' }).gate.block);
 });
 
+test('Ada 101: a malformed checkpoint at yield can be corrected without reopening tools or losing evidence', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  const prompt = f.enter();
+  const id = receiptId(batch(f, 0, [['read', { path: 'app.txt' }, 'July']]).toolResults[0]);
+  for (let i = 1; i < 15 && f.s.activity.mode !== 'yield'; i++)
+    batch(f, i, [['ls', { path: '.' }, 'app.txt']]);
+  assert.equal(f.s.activity.mode, 'yield');
+  f.emit('turn_start');
+  f.emit('message_end', {
+    message: {
+      role: 'assistant',
+      stopReason: 'toolUse',
+      content: [
+        { type: 'toolCall', name: 'loop_checkpoint', id: 'bad', arguments: { sources: [{ note: 'oops' }] } },
+      ],
+    },
+  });
+  f.emit('turn_end', { toolResults: [{ toolCallId: 'bad', toolName: 'loop_checkpoint', isError: true }] });
+  assert.match(advice(f, prompt), /Correct only.*evidence/i);
+  assert.match((await f.checkpoint('verified', { evidence: [id] })).content[0].text, /submitted/);
+  assert.equal(f.s.phase, 'active');
+  assert.ok(f.call('write', { path: 'app.txt', content: 'no' }).gate.block);
+  f.emit('agent_settled');
+  assert.equal(f.s.workflow.stage, 'audit');
+  assert.equal(f.history().filter((e) => e.kind === 'checkpoint-repair').length, 1);
+});
+
+test('costly changing search results cannot subsidize a cycle of refused browser routes', async (t) => {
+  const f = run(
+    t,
+    (s) => {
+      s.goal += ' Do not change files outside this workspace.';
+    },
+    true,
+  );
+  await f.cmd('resume');
+  f.enter();
+  for (let i = 0; i < 24 && f.s.activity.mode !== 'yield'; i++) {
+    const response =
+      i % 2
+        ? ['grep', { pattern: 'term' + i }, 'line ' + i]
+        : [
+            'codemode',
+            { code: `return await tools.mcp__chrome__evaluate_script({pageId:2,function:"()=>${i}"});` },
+            '',
+          ];
+    batch(f, i, [response], 62000);
+  }
+  assert.equal(f.s.activity.mode, 'yield');
+  assert.ok(f.s.activity.responses <= 12);
+});
+
+test('fresh helper edits cannot indefinitely displace browser acceptance after repeated route refusals', async (t) => {
+  const f = run(
+    t,
+    (s) => {
+      s.goal = 'Capture a screenshot. Do not change files outside this workspace.';
+      s.workflow.tasks[0].acceptance = 'Capture a screenshot.';
+    },
+    true,
+  );
+  await f.cmd('resume');
+  f.enter();
+  for (let i = 0; i < 2; i++)
+    batch(f, i, [['bash', { command: 'node -e "console.log(' + i + ')"' }, 'denied']], 18000);
+  for (let i = 2; i < 30 && f.s.activity.mode !== 'yield'; i++) {
+    const p = `helper${i}.cjs`;
+    f.emit('turn_start');
+    const e = { toolName: 'write', toolCallId: 'helper' + i, input: { path: p, content: 'x' } };
+    f.emit('message_end', {
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', name: 'write' }],
+        usage: { totalTokens: 22000 },
+      },
+    });
+    assert.ok(!f.emit('tool_call', e)?.block);
+    f.write(p, 'x');
+    f.emit('tool_result', { ...e, content: [{ type: 'text', text: 'saved' }] });
+    f.emit('turn_end');
+  }
+  assert.equal(f.s.activity.mode, 'yield');
+  assert.ok(f.s.activity.changes >= 3 && f.s.activity.responses < 16);
+});
+
 test('invalid calls rejected before the tool hook cannot defeat the final fence', async (t) => {
   const f = run(t, null, true);
   await f.cmd('resume');
@@ -789,6 +877,117 @@ for (const iteration of [66, 85])
     f.write('index.html', 'different runtime');
     assert.match(f.enter(), /CURRENT TASK T1/);
   });
+
+test('Ada 101: current scoped captures, read images and bounded canvas pixels, then fresh visual audit', async (t) => {
+  let url, dir;
+  const f = run(
+    t,
+    (s, cwd) => {
+      s.goal = 'Visual acceptance. Do not change files outside this workspace.';
+      Object.assign(s.workflow.tasks[0], {
+        outcome: 'Play-size visual acceptance screenshots',
+        requirement: 'Offline visual acceptance',
+        acceptance:
+          'New shots/ images (it7-*) reviewed at 1:1 covering build screen, busy wave, Siege Walker before AND after planting with legible boss bar, and Feedback Moth; every field-guide row’s preview canvas pixel-checked as drawn (all ~19 rows); any defect found is fixed and re-shot',
+        offline: true,
+      });
+      url = pathToFileURL(path.join(cwd, 'index.html')).href;
+      dir = path.join(cwd, 'shots');
+      mkdirSync(dir);
+    },
+    true,
+  );
+  f.write('index.html', 'original UI');
+  await f.cmd('resume');
+  const prompt = f.enter();
+  assert.match(prompt, /take_screenshot/);
+  assert.ok(prompt.includes(JSON.stringify(canvasProbe)));
+  assert.match(prompt, /"minimum":5/);
+  assert.ok(!f.call('tool_search', { query: 'chrome' }).gate?.block);
+  const probe = { pageId: 4, function: canvasProbe };
+  const op = 'mcp__chrome__evaluate_script';
+  assert.ok(f.call(op, probe).gate.block);
+  f.tool('mcp__chrome__new_page', { url }, `4: UI (${url}) [selected]`);
+  for (const params of [
+    { ...probe, function: canvasProbe + ';fetch(1)' },
+    { ...probe, args: [] },
+    { ...probe, sourcePath: 'custom.js' },
+  ])
+    assert.ok(f.call(op, params).gate.block);
+  const image = (p) => {
+    const { gate, event } = f.call('read', { path: p });
+    assert.ok(!gate?.block);
+    const result = f.emit('tool_result', {
+      ...event,
+      isError: false,
+      content: [{ type: 'image', data: 'YWJj'.repeat(70000), mimeType: 'image/png' }],
+    });
+    const messages = [
+      {
+        role: 'assistant',
+        content: [{ type: 'toolCall', name: 'read', id: event.toolCallId, arguments: event.input }],
+      },
+      { role: 'toolResult', toolName: 'read', toolCallId: event.toolCallId, content: result.content },
+    ];
+    const projected = f.emit('context', { messages })?.messages || messages;
+    assert.ok(
+      projected.some((m) =>
+        m.content?.some?.((part) => part.type === 'image' && part.data.length === 280000),
+      ),
+    );
+    return receiptId(result);
+  };
+  const ids = [];
+  for (let i = 0; i < 5; i++) {
+    const file = `it7-test${i}.png`;
+    const { gate, event } = f.call('mcp__chrome__take_screenshot', {
+      pageId: 4,
+      filePath: path.join(dir, file),
+    });
+    assert.ok(!gate?.block, gate?.reason);
+    f.write('shots/' + file, 'image ' + i);
+    f.emit('tool_result', { ...event, content: [{ type: 'text', text: 'Screenshot saved' }] });
+    ids.push(image('shots/' + file));
+  }
+  const rows = Array.from({ length: 19 }, (_, i) => ['preview-' + i, 118, 72, true]);
+  const result = receiptId(
+    f.tool(
+      op,
+      probe,
+      'Script ran on page and returned:\n```json\n' + JSON.stringify({ canvasPixels: rows }) + '\n```',
+    ),
+  );
+  assert.match(
+    (await f.checkpoint('verified', { evidence: [ids[0], result] })).content[0].text,
+    /distinct current images/,
+  );
+  assert.match((await f.checkpoint('verified', { evidence: ids })).content[0].text, /pixels/);
+  assert.match((await f.checkpoint('verified', { evidence: [...ids, result] })).content[0].text, /submitted/);
+  f.settle();
+  assert.equal(f.s.workflow.stage, 'audit');
+  assert.equal(f.s.workflow.tasks[0].proof.find((p) => p.kind === 'pixels').rows, 19);
+  assert.match(f.enter(), /review all cited screenshot/);
+  const file = receiptId(f.tool('read', { path: 'index.html' }, 'original UI'));
+  assert.match((await f.checkpoint('complete', { evidence: [file] })).content[0].text, /current screenshot/);
+  const current = ids.map((_, i) => image(`shots/it7-test${i}.png`));
+  assert.match(
+    (await f.checkpoint('complete', { evidence: [file, ...current] })).content[0].text,
+    /submitted/,
+  );
+  f.settle();
+  assert.equal(f.s.phase, 'complete');
+});
+
+test('visual checks do not accept an empty array, an undrawn row, log snippets or a negated request', () => {
+  for (const text of [
+    '{}',
+    '{"canvasPixels":[]}',
+    '{"canvasPixels":[["A",8,8,true],["B",8,8,false]]}',
+    'log {"canvasPixels":[["A",8,8,true]]}',
+  ])
+    assert.equal(pixelRows(text), 0);
+  assert.deepEqual(visualChecks({ acceptance: 'Do not capture screenshots. No canvas pixel-checks.' }), []);
+});
 
 test('a changed local file cannot certify a stale tab, and takeover cancels the tab grant', async (t) => {
   let url;

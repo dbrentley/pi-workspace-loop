@@ -2,7 +2,14 @@
 
 Give Pi a goal once. `/loop start` inspects what you supplied, works through the necessary tasks, and checks the result in a separate audit. `/loop design` stops at a reviewed specification. Both keep a per-workspace checkpoint. Pi must be running; this is not a daemon. There is **no default time or iteration cap**. Normal provider costs apply.
 
-## What's new in 3.0.2
+## What's new in 3.0.3
+
+- **Report correction without repeating work.** A standalone `loop_checkpoint` rejected by Pi's argument validator can be corrected twice, even after the investigation closes. This never unlocks more workspace calls at the fence. An explicit resume also makes controller-exhausted siblings eligible again without clearing real input or permission holds.
+- **Visual checks use the actual images.** For recognized screenshot requests, save each new view to a distinct workspace file on a scoped tab. Read one image per response. The controller checks the current file, its page source, and whether it included the frame in context for a vision-capable model. The independent audit reads the images again. An explicit canvas pixel check permits one exact, bounded 2D measurement on that tab, not arbitrary JavaScript. Nonuniform pixels cannot prove legibility, the right scene or good design.
+- **Stop cycling through unhelpful checks.** Fresh search results no longer cancel repeated refusal costs; after repeated browser refusals, generating more helper scripts without observing the interface is a detour. No overall token limit was added.
+- **Identify what is actually running.** A named active runtime in a matching live response can establish activation. A saved assignment, bridge slot or generic running flag cannot. Two inconclusive preflight reports set that task aside and release independent work. If no work is left, the notice explains the missing identity and duplicate risk. The loop never infers that an unidentified runner is inactive.
+
+## Changes in 3.0.2
 
 - **Check the right outcome.** Recording numbers for a later browser comparison calls for the named simulation, not a browser run on the simulation task. A task that actually requires browser play still needs interaction and an observed result. A clean console requires its own check on that page.
 - **Keep a passing result.** A failed, recognized listing such as `ls .cache/*data*` is recorded as a failed observation, not an unknown change. A confirmed isolated test can carry into the same task’s next work order. Missing document coverage now identifies the next range to read. A shared progress update can be checked by passage without weakening the final audit.
@@ -38,7 +45,7 @@ To update an existing GitHub installation instead, pause any active loop, exit P
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Restart Pi in the same workspace and run `/loop status`. For this release, check that it shows **Controller: 3.0.2; validator: 3.0.2**. A manual extension in `~/.pi/agent/extensions/pi-loop/` is a separate installation; move it out of the extensions directory before loading a package copy. Updating the code never resumes a paused run.
+Restart Pi in the same workspace and run `/loop status`. For this release, check that it shows **Controller: 3.0.3; validator: 3.0.3**. A manual extension in `~/.pi/agent/extensions/pi-loop/` is a separate installation; move it out of the extensions directory before loading a package copy. Updating the code never resumes a paused run.
 
 ```text
 /loop design Make a tower defense game worth watching when the bot plays.

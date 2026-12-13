@@ -17,6 +17,7 @@ import {
   cited,
 } from './workload.mjs';
 import { localPath, executions, testRunner, invocation as scriptCall } from './execution.mjs';
+import { pixelRows, visualChecks } from './visual.mjs';
 
 // Content versions, not mtimes. Hash only regular workspace files used as evidence.
 export function version(file, cwd = process.cwd()) {
@@ -102,6 +103,7 @@ export function receipt(name, result, input = {}, cwd = process.cwd(), meta = {}
     (!/^(read|grep|ls|find|bash|powershell|mcp__chrome(?:_devtools)?__(?:take_snapshot|list_console_messages|wait_for)|mcp__.*(?:search|fetch|read|list|get).*)$/.test(
       name,
     ) &&
+      !meta.pixels &&
       !(meta.observed && name.startsWith('mcp__'))) ||
     result.isError ||
     (result.details?.exitCode != null && result.details.exitCode !== 0)
@@ -164,7 +166,8 @@ export function receipt(name, result, input = {}, cwd = process.cwd(), meta = {}
     kind,
     digest,
     invocation,
-    ...(image ? { image: true } : {}),
+    ...(image ? { image: true, ...(meta.capture ? { capture: true } : {}) } : {}),
+    ...(meta.pixels ? { kind: 'pixels', rows: pixelRows(body) } : {}),
     versions: captured,
     ...(inputFiles.length ? { arguments: inputFiles } : {}),
     ...(meta.url ? { url: meta.url } : {}),
@@ -188,6 +191,8 @@ export function proofOf(r, note, criterion) {
     ...(r.artifact || r.subject ? { path: r.artifact || r.subject } : {}),
     ...(r.url ? { url: r.url } : {}),
     ...(r.page ? { page: r.page } : {}),
+    ...(r.capture ? { capture: true } : {}),
+    ...(r.rows ? { rows: r.rows } : {}),
   };
 }
 export function resolveChecks(checks, receipts, cwd, native = false) {
@@ -371,6 +376,7 @@ export function criteriaFor(s, t, cwd) {
   const list = [
     ...direct,
     ...requiredScripts(t.acceptance, cwd),
+    ...visualChecks(t),
     ...required.filter((x) => single || taskText.toLowerCase().includes(x.path.toLowerCase())),
     ...(t.criteria || []),
   ];
@@ -553,6 +559,22 @@ function requireCriterion(c, hits, all, cwd, task) {
           'Behavior requires a successful direct test or observed browser interaction and resulting state, not a document.',
         );
       break;
+    case 'screenshot': {
+      const images = matches.filter((r) => screenshot(c, r) && current(r, cwd));
+      if (new Set(images.map((r) => r.versions[r.subject])).size < c.minimum)
+        fail(
+          c.existing
+            ? 'Read and cite the supplied images.'
+            : 'Capture each requested view with scoped take_screenshot to a new workspace file, then read and cite the distinct current images.',
+        );
+      break;
+    }
+    case 'pixels':
+      if (!matches.some((r) => r.kind === 'pixels' && r.page && r.rows >= c.minimum && current(r, cwd)))
+        fail(
+          'Inspect drawn pixels on every visible canvas using the fixed measurement. Empty, uniform or missing rows are not evidence.',
+        );
+      break;
     case 'browser':
       if (
         !matches.some((v) => v.kind === 'browser' && v.page && (!interactionRequired(task) || v.interacted))
@@ -593,6 +615,15 @@ function requireCriterion(c, hits, all, cwd, task) {
       fail('Unsupported criterion type.');
   }
 }
+function screenshot(c, r) {
+  return (
+    r.image &&
+    r.presented &&
+    (r.capture || c.existing) &&
+    r.versions?.[r.subject] &&
+    (!c.prefix || r.subject.startsWith(c.prefix))
+  );
+}
 function bindCriteria(criteria, hits) {
   return criteria.map((c) => {
     const supporting = hits.filter((r) => {
@@ -605,6 +636,10 @@ function bindCriteria(criteria, hits) {
           return r.subject === c.path;
         case 'execution':
           return r.kind === 'execution' || (r.kind === 'browser' && r.interacted);
+        case 'screenshot':
+          return screenshot(c, r);
+        case 'pixels':
+          return r.kind === 'pixels' && r.rows >= c.minimum;
         case 'source':
           return r.url && (!c.url || c.url === r.url);
         default:
@@ -735,6 +770,22 @@ export function verifyAudit(s, hits, seen, cwd, checks = []) {
       if (c.receipts && (!c.receipts.length || c.receipts.some((id) => !t.proof.some((p) => p.id === id))))
         throw Error('Missing criterion receipt for ' + t.id);
       if (c.kind === 'file') requireCriterion(c, hits, seen, cwd, 'Final audit ' + t.id);
+      if (c.kind === 'screenshot')
+        for (const id of c.receipts) {
+          const p = t.proof.find((v) => v.id === id);
+          if (
+            (!p?.capture && !c.existing) ||
+            !hits.some(
+              (r) =>
+                r.image &&
+                r.presented &&
+                r.subject === p.path &&
+                r.versions[r.subject] === p.versions[p.path] &&
+                current(r, cwd),
+            )
+          )
+            throw Error(`Final audit ${t.id}: read and cite the current screenshot ${p?.path}.`);
+        }
     }
     for (const p of t.proof.filter((p) => p.citation && version(p.path, cwd) !== p.citation)) {
       requireCriterion({ kind: 'file', path: p.path }, hits, seen, cwd, 'Final audit ' + t.id);
@@ -919,7 +970,9 @@ function migrateProofs(s, cwd) {
       (c) =>
         !t.proof?.some((p) => p.kind === 'execution' && p.runs?.includes(c.path) && p.versions?.[c.path]),
     );
-    const weak = unsupportedStatus(s, t);
+    const weak =
+      unsupportedStatus(s, t) ||
+      visualChecks(t).some((c) => !t.verifiedCriteria?.some((b) => b.kind === c.kind && b.receipts?.length));
     if (
       !weak &&
       !missingRun &&

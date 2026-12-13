@@ -91,7 +91,8 @@ export function liveReading(r, character) {
     !r.invocation ||
     !r.telemetry ||
     r.page ||
-    !/^mcp__\w+__\w*(?:status|worker|runner|script|job|service|daemon|process|telemetry|character|xp)\w*$/i.test(
+    /(?:^|_)(?:bridge|mock|fixture|saved|simulation)(?:_|$)/i.test(r.kind.split('__').at(-1)) ||
+    !/^mcp__\w+__\w*(?:status|runtime|worker|runner|script|job|service|daemon|process|telemetry|character|xp)\w*$/i.test(
       r.kind,
     )
   )
@@ -108,6 +109,7 @@ export function liveReading(r, character) {
     return false;
   return !character || (typeof data.character === 'string' && !!data.character.trim());
 }
+const activeValue = (v) => v === true || (typeof v === 'string' && /^(running|active)$/i.test(v));
 function stateOf(c, r) {
   if (!liveReading(r, c.character)) return;
   const { data, owner } = r.telemetry;
@@ -122,17 +124,49 @@ function stateOf(c, r) {
     'daemon',
     'process',
   ].filter((k) => data[k] != null);
+  // A runtime envelope can prove an active identity, not inactivity. Require
+  // its own name AND state; never combine a saved assignment with a host flag.
+  if (data.runtime && typeof data.runtime === 'object') {
+    const inner = data.runtime;
+    if (
+      fields.length ||
+      Array.isArray(inner) ||
+      inner.runtime != null ||
+      inner.success === false ||
+      inner.error ||
+      inner.isError ||
+      inner.content != null ||
+      data.online !== true ||
+      ['character', 'account', 'server', 'owner'].some((k) => inner[k] != null && inner[k] !== data[k]) ||
+      [data.running, data.active, data.state, data.status, data.code_running, data.codeRunning].some(
+        (v) => v != null && !activeValue(v),
+      ) ||
+      data.stopped ||
+      data.blocked ||
+      data.disabled ||
+      data.duplicate ||
+      (data.instances != null && data.instances !== 1)
+    )
+      return;
+    const named = stateOf(c, { ...r, telemetry: { data: { ...inner, character: data.character }, owner } });
+    return named?.active ? named : undefined;
+  }
   const name = data[fields[0]];
   if (fields.length !== 1 || typeof name !== 'string' || !name.trim()) return;
   if (fields[0].replace(/_?name$/i, '') !== c.type) return;
   const words = tokens(name.replace(/\.(?:[cm]?js|ts|py|sh|rb)$/i, ''));
   if (words.at(-1) === c.type) words.pop();
   if (!words.length || (c.subject && words.join(' ') !== c.subject)) return;
-  const states = [data.running, data.active, data.status, data.state, data.code_running].filter(
-    (x) => x != null,
-  );
+  const states = [
+    data.running,
+    data.active,
+    data.status,
+    data.state,
+    data.code_running,
+    data.codeRunning,
+  ].filter((x) => x != null);
   if (!states.length || data.stopped || data.blocked || data.disabled || data.duplicate) return;
-  const active = states.every((v) => v === true || (typeof v === 'string' && /^(running|active)$/i.test(v)));
+  const active = states.every(activeValue);
   if (
     !active &&
     !states.every((v) => v === false || (typeof v === 'string' && /^(stopped|inactive)$/i.test(v)))
@@ -152,6 +186,17 @@ export function witness(c, hits, seen) {
   const state = stateOf(c, r);
   if (state?.active && cited(hits, r) && (!c.identity || c.identity === state.identity))
     return { identity: state.identity, invocation: r.invocation, receipts: [r.digest] };
+}
+// Only an advisory route record. No raw query, character or service data
+// persists. Count a missing identity, not changing uptime or report prose.
+export function identityGap(s, t, c, seen) {
+  if (!c?.preflight || !c.subject) return;
+  const observations = seen.filter((r) => liveReading(r, c.character));
+  if (!observations.length || observations.some((r) => stateOf(c, r))) return;
+  const revision = s.goalVersion || 0;
+  const previous = t.identityGap?.revision === revision ? t.identityGap : null;
+  const methods = [...new Set([...(previous?.methods || []), ...observations.map((r) => r.kind)])].slice(-8);
+  return { revision, methods, attempt: (previous?.attempt || 0) + 1 };
 }
 export function boundWorkload(t, c) {
   return t.verifiedCriteria?.find(

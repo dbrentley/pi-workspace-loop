@@ -8,6 +8,8 @@ import { record } from './ledger.mjs';
 import { offlineTask, taskGoal, trackingSource } from './scope.mjs';
 import { playbook, contract } from './playbooks.mjs';
 import { workMemory } from './supervisor.mjs';
+import { identityGap } from './workload.mjs';
+import { visualGuide } from './visual.mjs';
 import {
   outputs,
   verifyTask,
@@ -27,6 +29,7 @@ import {
   blockedRoots,
   rootMessage,
   retryRoot,
+  resetAttempt,
   localStep,
   foreignBlocker,
 } from './scheduling.mjs';
@@ -296,6 +299,9 @@ function auditTargets(f, cwd) {
             t.proof.flatMap((p) => [p.path, p.url, ...Object.keys(p.versions || {})]).filter(Boolean),
           ),
           ...(t.verifiedCriteria || [])
+            .filter((c) => c.kind === 'screenshot')
+            .map(() => 'read and visually review all cited screenshot files again'),
+          ...(t.verifiedCriteria || [])
             .filter((c) => c.kind === 'increase' && c.invocation)
             .map(
               (c) =>
@@ -351,7 +357,7 @@ function briefOf(value, previous) {
 }
 function workOrder(s, t, cwd) {
   const checks = criteriaFor(s, t, cwd);
-  const browser = checks.some((c) => c.kind === 'browser');
+  const browser = checks.some((c) => ['browser', 'screenshot', 'pixels'].includes(c.kind));
   const files = [
     ...new Set([
       ...(t.inputs || []),
@@ -375,11 +381,15 @@ function workOrder(s, t, cwd) {
       'Cite two chronological XP measurements on the same subject showing an actual gain. Online or running status is not progress.',
     checks.some((c) => c.kind === 'running') &&
       'Inspect first. Use a read-only status tool returning the specific script/worker/service name and running state together. An active host or CODE alone proves neither identity nor gain. If already active, do not start another. If identity is unknown, do not guess, reload, deploy or change anything. If safe observations cannot resolve it, report the specific missing identity or duplicate risk. Distinguish actual XP measurements from activation.',
+    checks.some((c) => c.kind === 'running') &&
+      t.identityGap?.revision === (s.goalVersion || 0) &&
+      `No identity from ${t.identityGap.methods.join(', ')}. Use a different, authorized read-only live runtime check. Its runtime object may supply both name and running state with matching owner and online:true. Saved scripts, assignments, bridge slots and XP alone are not identity. If none exists, submit blocked with need=uncertain-effect and the exact duplicate risk, not another working report.`,
     checks.some((c) => c.kind === 'documentation') &&
       'For documentation cite the current relevant passage with read (offset and limit), not a whole progress log. Keep the execution ID.',
+    visualGuide(s, t, checks),
     browser &&
       !s.reportRepair &&
-      'Use the scoped Chrome tools, not a host browser launcher inside an isolated test: home caches and the host browser may be inaccessible there. For local UI checks use new_page with the actual workspace HTML file URL, not navigate_page on an old tab. On the returned pageId use take_snapshot, click or press_key, observe the result and list_console_messages. If only code mode exposes Chrome, use one literal call at a time, e.g. return await tools.mcp__chrome__new_page({"url":"file:///absolute/path/to/file.html"}); use the available Chrome namespace. No inline scripts.',
+      'Use the scoped Chrome tools, not a host browser launcher inside an isolated test: home caches and the host browser may be inaccessible there. For local UI checks use new_page with the actual workspace HTML file URL, not navigate_page on an old tab. On the returned pageId use take_snapshot, click or press_key, observe the result and list_console_messages. If only code mode exposes Chrome, use one literal call at a time, e.g. return await tools.mcp__chrome__new_page({"url":"file:///absolute/path/to/file.html"}); use the available Chrome namespace. No custom scripts. Keep the same page for related actions. Alternate each interaction with a snapshot of its result. For canvas controls use accessible buttons when available or supported keyboard controls. Do not restart the journey to repair a checkpoint.',
     s.stalls >= 2 &&
       'Change approach. Prior proposed next steps did not advance this task. Follow the acceptance above, not a request to lift a guard or repeat a passed check.',
     prior.length && 'Prerequisites: ' + prior.join('; '),
@@ -852,11 +862,29 @@ export function finishWorkflow(s, r, seen, env) {
       t.lastFinding = plain(report.action).slice(0, 500);
       t.remaining = plain(r.remaining);
       delete t.recheck;
+      const activation = checks.find((c) => c.kind === 'running');
+      const gap = identityGap(s, t, activation, seen);
+      if (gap && s.phase === 'active') {
+        t.identityGap = gap;
+        record(s, 'identity-gap', { task: t.id, attempt: gap.attempt });
+        if (gap.attempt >= 2) {
+          t.state = 'blocked';
+          t.reassessed = true;
+          t.blocker = `Active workload identity missing: need a live read-only check naming the ${activation.subject} ${activation.type} and its running state together. No duplicate start.`;
+          s.stalls = 0;
+          s.reportRepair = false;
+          advance(s);
+          return;
+        }
+        s.next =
+          'Resolve the missing active identity with a different read-only method, or report the duplicate risk.';
+      } else if (activation) delete t.identityGap;
     }
     if (completing && s.actions !== before && proof) {
       delete t.remaining;
       delete t.recheck;
       delete t.reassessed;
+      delete t.identityGap;
       Object.assign(t, {
         state: 'verified',
         summary: plain(report.action),
@@ -935,5 +963,22 @@ export function resumeWorkflow(s, note, cwd, retryBlocked = true) {
   }
   const f = s.workflow;
   if (!retryBlocked || !f || f.stage !== 'execute') return;
-  retryRoot(s, true, note || '');
+  const chosen = retryRoot(s, true, note || '');
+  // A controller-exhausted sibling must not stay permanently blocked simply
+  // because a different task owned the interrupted dispatch. Only an explicit
+  // resume resets these attempts. Never release an input or permission hold.
+  if (!chosen && !note)
+    for (const t of f.tasks) {
+      if (
+        t.state !== 'blocked' ||
+        !/^Controller stopped repeated [\w -]+ without progress on T\d+\. No new authorization requested\.$/.test(
+          t.blocker,
+        )
+      )
+        continue;
+      resetAttempt(s, t, t.blocker, true);
+      delete t.blocker;
+      t.state = 'todo';
+      record(s, 'reassess', { task: t.id, resume: true, deferred: true });
+    }
 }

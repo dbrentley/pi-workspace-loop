@@ -10,6 +10,7 @@ import { invocation } from './execution.mjs';
 import { criteriaFor, invocationId } from './evidence.mjs';
 import { workload, boundWorkload, boundProgress, checkedStart } from './workload.mjs';
 import { browserCall, localBrowserAllowed, newWorkspaceFile } from './local-checks.mjs';
+import { probeCall, probeRestricted, visualChecks } from './visual.mjs';
 import { codeObservation, replayReason } from './recovery.mjs';
 import { offlineTask } from './scope.mjs';
 import { isAbsolute } from 'node:path';
@@ -38,11 +39,24 @@ export function policy(s, e, ctx, turn, tools) {
   // relax the scope of the dispatch that issued that edit.
   const offline = turn.offline || offlineTask(s);
   const workspacePage = localBrowserAllowed(local, localPages, cwd);
+  const active =
+    s.workflow?.stage === 'execute' &&
+    s.workflow.tasks.find((t) => t.id === (turn.task || s.workflow.active));
+  const probe = workspacePage && probeCall(local);
+  if (
+    probe &&
+    (!active ||
+      probeRestricted(s, active) ||
+      !visualChecks(active).some((c) => c.kind === 'pixels') ||
+      s.reportRepair ||
+      turn.inspectFirst)
+  )
+    return block('The scoped canvas measurement requires an active pixel check.');
   const browserLookup =
     offline &&
     ((name === 'tool_search' && /\b(?:browser|chrome)\b|mcp__chrome/i.test(input?.query || '')) ||
       (codeObservation(e)?.discovery && /mcp__chrome/.test(input.code))) &&
-    criteriaFor(s, offline, cwd).some((c) => c.kind === 'browser');
+    criteriaFor(s, offline, cwd).some((c) => ['browser', 'screenshot', 'pixels'].includes(c.kind));
   if (
     offline &&
     !workspacePage &&
@@ -83,7 +97,7 @@ export function policy(s, e, ctx, turn, tools) {
         'Workspace browser: open a fresh tab with new_page({"url":"file:///absolute/workspace/file.html"}). Use its returned pageId for snapshot, click, press_key and console checks, not an old tab or page scripts.',
     };
   const localRead =
-    workspacePage && ['take_snapshot', 'list_console_messages', 'wait_for'].includes(local.op);
+    probe || (workspacePage && ['take_snapshot', 'list_console_messages', 'wait_for'].includes(local.op));
   const browserRead =
     /^mcp__chrome(?:_devtools)?__(?:take_snapshot|list_console_messages)$/.test(name) && !input.filePath;
   const wrappedRead = codeObservation(e, tools);
@@ -170,9 +184,6 @@ export function policy(s, e, ctx, turn, tools) {
       reason:
         'Workspace-only request. Skip cleanup and opaque commands. Use built-in tools, a direct isolated node tests/file.cjs if available, or a fresh workspace browser page. Do not retry this method.',
     };
-  const active =
-    s.workflow?.stage === 'execute' &&
-    s.workflow.tasks.find((t) => t.id === (turn.task || s.workflow.active));
   const activation = active && workload(s, active);
   // A read-only annotation must not exempt an obvious start from preflight
   // or let it skip mutation journaling by pretending to be a status check.
@@ -264,5 +275,12 @@ export function policy(s, e, ctx, turn, tools) {
     )
       return block('Read the current passages first, then edit only the inspected text.');
   }
-  return { mutating: !inspection && !browsing, wrapper, call, localRead };
+  const capture = workspacePage && local.op === 'take_screenshot' && local.args.filePath;
+  return {
+    mutating: !!capture || (!inspection && !browsing),
+    wrapper,
+    call,
+    localRead,
+    scoped: workspacePage,
+  };
 }

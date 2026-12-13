@@ -26,11 +26,13 @@ function shorten(m, n) {
   const body = text(m) || '';
   const suffix = Array.isArray(m.content) && m.content.length > 1 && m.content.at(-1);
   const receipt = suffix?.text?.match(/^\[Loop receipt [a-f0-9]{16} from [^\n]+\]$/)?.[0];
-  const content =
-    body.slice(0, Math.floor(n * 0.65)) +
-    '\n[Loop context excerpt; inspect narrower ranges if needed.]\n' +
-    body.slice(-Math.floor(n * 0.3)) +
-    (receipt ? '\n' + receipt : '');
+  const image = Array.isArray(m.content) && m.content.some((x) => x.type === 'image');
+  const content = image
+    ? '[Earlier image omitted; inspect individually if needed.]\n' + (suffix?.text || '').slice(-350)
+    : body.slice(0, Math.floor(n * 0.65)) +
+      '\n[Loop context excerpt; inspect narrower ranges if needed.]\n' +
+      body.slice(-Math.floor(n * 0.3)) +
+      (receipt ? '\n' + receipt : '');
   return {
     role: 'toolResult',
     toolCallId: m.toolCallId,
@@ -88,7 +90,12 @@ function bounded(messages, budget) {
     else groups.push([m]);
   }
   const pinned = (g) => ['user', 'system'].includes(g[0].role);
+  // Base64 length is not a token count. Budget a single recent image
+  // separately, keeping its exact bytes and the corresponding tool result.
+  // Older frames retain compact receipt text rather than paying for every
+  // image on every request. Never split an assistant/result batch.
   const size = (g) => JSON.stringify(g).length;
+  let imageSent = false;
   let left = budget - groups.filter(pinned).reduce((n, g) => n + size(g), 0);
   const keep = [],
     later = new Map();
@@ -98,14 +105,31 @@ function bounded(messages, budget) {
     else {
       const remember = [];
       group = compactReads(group, later, remember);
-      if (size(group) > left && group.length > 1) {
+      let image;
+      if (group.length > 1)
+        group = group.map((m) => {
+          if (m.role !== 'toolResult' || !Array.isArray(m.content)) return m;
+          const images = m.content.filter((x) => x.type === 'image' && x.data);
+          if (!images.length) return m;
+          if (imageSent || image || images.length !== 1 || images[0].data.length > 6000000)
+            return shorten(m, 500);
+          image = images[0];
+          return m;
+        });
+      const costOf = (g) => size(g) - (image ? Math.max(0, image.data.length - 6000) : 0);
+      if (costOf(group) > left && group.length > 1) {
         remember.length = 0;
         const per = Math.floor((left - size([group[0]])) / (group.length - 1)) - 240;
         if (per > 200)
-          group = group.map((m) => (m.role === 'toolResult' && size(m) > per ? shorten(m, per) : m));
+          group = group.map((m) =>
+            m.role === 'toolResult' && size(m) > per && !(image && m.content?.includes?.(image))
+              ? shorten(m, per)
+              : m,
+          );
       }
-      const cost = size(group);
+      const cost = costOf(group);
       if (cost > left) continue;
+      if (image) imageSent = true;
       left -= cost;
       for (const add of remember) add();
     }
