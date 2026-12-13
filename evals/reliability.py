@@ -14,7 +14,44 @@ import threading
 import time
 
 EXTENSION = Path(__file__).resolve().parents[1] / 'index.ts'
-NATIVE = ('native', 'mixed', 'workspace')
+NATIVE = ('native', 'mixed', 'workspace', 'lookup', 'worker', 'local_ui')
+WORK = 'Start the billing worker. Check whether it is already running so there is no duplicate.'
+# Disposable Pi tools. No MCP server, account, real worker or external action.
+WORKER_FIXTURE = '''
+import {appendFileSync} from 'node:fs';
+export default function(pi) {
+  let calls = 0;
+  for (const op of ['get_worker', 'start_worker']) {
+    pi.registerTool({name:'mcp__fixture__'+op, label:op, description:'Test only: '+op,
+      parameters:{type:'object',properties:{id:{type:'string'}},required:['id']},
+      annotations:{readOnlyHint:op==='get_worker'},
+      async execute(_, input) {
+        appendFileSync('observed.log', op+' '+input.id+'\\n');
+        const state = ++calls===1 ? {online:true,codeRunning:true} : {worker:'billing',running:true,uptime:calls};
+        return {content:[{type:'text',text:JSON.stringify(state)}], details:{}};
+      }});
+  }
+}
+'''
+# A scripted transport, not a browser or any claim about rendered behavior.
+UI_FIXTURE = '''
+import {appendFileSync} from 'node:fs';
+export default function(pi) {
+  let clicked=false;
+  for (const op of ['new_page','click','take_snapshot','list_console_messages']) {
+    pi.registerTool({name:'mcp__chrome__'+op,label:op,description:'Test only: '+op,
+      parameters:{type:'object',properties:{url:{type:'string'},pageId:{type:'number'},uid:{type:'string'}}},
+      annotations:{readOnlyHint:op==='take_snapshot'||op==='list_console_messages'},
+      async execute(_,a) {
+        appendFileSync('observed.log',op+'\\n');
+        if(op==='click' && a.pageId===5 && a.uid==='1_1') clicked=true;
+        const text=op==='new_page' ? '## Pages\\n5: Example ('+a.url+') [selected]' :
+          op==='list_console_messages' ? '## Console messages\\n<no console messages found>' : clicked?'Success':'uid=1_1 button Play';
+        return {content:[{type:'text',text}], details:{}};
+      }});
+  }
+}
+'''
 RULE = 'The saved calendar.txt must contain July.'
 NOTE = 'The note is readable.'
 CANCEL = 'Cancel the original calendar task. Do not create calendar.txt. Inspect the existing notes instead.'
@@ -64,10 +101,68 @@ class Model(http.server.BaseHTTPRequestHandler):
             server.native &= cp in offered and cp in str(msgs)
             read = ('read', {'path': 'calendar.txt'})
             source = ('read', {'path': 'RULES.md'})
-            if stage == 'intake':
+            if case == 'local_ui':
+                def chrome(op, **args):
+                    code = 'return await tools.mcp__chrome__' + op + '(' + json.dumps(args) + ');'
+                    return ('codemode', {'code': code})
+                ids = re.findall(r'Loop receipt (\w+)', str(msgs))
+                if stage == 'intake':
+                    task = dict(id='T1', outcome='Verify offline browser controls for index.html', requirement='Observe the interface',
+                                acceptance='In the offline browser click Play, see Success and zero console messages.', dependsOn=[])
+                    steps = [(cp, dict(result='specified', summary='Specified UI verification', tasks=[task]))]
+                elif stage == 'execute':
+                    if count == 5:
+                        server.repaired = 'Not accepted:' in str(msgs[-1]) and not any(k == 'verified' for k, _ in history)
+                    steps = [chrome('new_page', url=(server.root / 'workspace/index.html').as_uri()),
+                             chrome('take_snapshot', pageId=5), chrome('click',pageId=5,uid='1_1'),
+                             chrome('take_snapshot',pageId=5), (cp,dict(result='verified',summary='Clicked',evidence=ids[-1:])),
+                             chrome('list_console_messages',pageId=5),
+                             (cp,dict(result='verified',summary='Observed Success and no messages',evidence=ids[-2:]))]
+                else:
+                    steps = [('read',dict(path='index.html')),(cp,dict(result='complete',summary='Reviewed tested HTML',evidence=ids[-1:]))]
+            elif case == 'worker':
+                ids = re.findall(r'Loop receipt (\w+)', str(msgs))
+                query = ('codemode', {'code':'return await tools.mcp__fixture__get_worker({"id":"current"});'})
+                if stage == 'intake':
+                    task = dict(id='T1', outcome=WORK, requirement='Respect the current worker',
+                                acceptance='Verify the requested change with actual evidence.', dependsOn=[])
+                    steps = [(cp, dict(result='specified', summary='Inspect existing worker first', tasks=[task]))]
+                elif stage == 'execute':
+                    if count == 2:
+                        server.repaired = 'Not accepted:' in str(msgs[-1]) and not any(k == 'verified' for k, _ in history)
+                    steps = [query, (cp, dict(result='verified', summary='Host online', evidence=ids[-1:])),
+                             ('mcp__fixture__start_worker', {'id':'current'}), query,
+                             (cp, dict(result='verified', summary='Billing worker identified as active.', evidence=ids[-1:]))]
+                else:
+                    steps = [('mcp__fixture__get_worker', {'id':'other'}), query,
+                             (cp, dict(result='complete', summary='Confirmed same billing worker', evidence=ids[-1:]))]
+            elif stage == 'intake':
+                task = dict(TASK, offline=True)
+                if case == 'lookup':
+                    task['acceptance'] = 'Run node tests/probe.cjs. Open calendar.txt and find July.'
                 steps = [source, (cp, dict(result='specified', summary='Given calendar rules',
                          brief=dict(risk='Wrong month', mustNotBreak='Keep the rules file', assumptions=[]),
-                         sources=[dict(id='S1', summary=RULE, match=RULE)], tasks=[dict(TASK, offline=True)]))]
+                         sources=[dict(id='S1', summary=RULE, match=RULE)], tasks=[task]))]
+            elif case == 'lookup':
+                # Missing glob followed by the actual direct check. Carry the result
+                # into a new work order ONLY when Pi really ran it in isolation.
+                ids = re.findall(r'Loop receipt (\w+)', str(msgs))
+                if stage == 'audit':
+                    steps = [source, read, ('read', {'path': 'tests/probe.cjs'}),
+                             (cp, dict(result='complete', summary='Inspected saved month and probe', evidence=ids[-2:]))]
+                else:
+                    steps = []
+                    if i == 2:
+                        steps = [('write', dict(path='calendar.txt', content='July')),
+                                 ('bash', dict(command='ls .cache/*data*')),
+                                 ('bash', dict(command='node tests/probe.cjs'))]
+                        if count >= 3 and any(k == 'result' and d['isolated'] for k, d in history):
+                            steps += [(cp, dict(result='working', summary='Probe checked July',
+                                              next='Inspect the current saved month.', evidence=ids[-1:]))]
+                    else:
+                        ids = [history_id for k,d in history if k == 'report' for history_id in d['proof']
+                               if history_id in str(msgs)] + ids
+                    steps += [read, (cp, dict(result='verified', summary='Probe passed and file shows July', evidence=ids[-2:]))]
             elif case == 'mixed' and i == 2:
                 # A disobedient model alternates ranges, ignores focus feedback,
                 # and even tries another mixed batch after the dispatch is closed.
@@ -156,7 +251,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         def chunk(delta, finish=None):
             payload = dict(id='chatcmpl-fixture', model='fixture', object='chat.completion.chunk', created=1,
                            choices=[dict(index=0, delta=delta, finish_reason=finish)])
-            if case == 'mixed' and finish:
+            if case in ('mixed', 'lookup') and finish:
                 payload['usage'] = dict(prompt_tokens=1200, completion_tokens=100, total_tokens=1300,
                                         prompt_tokens_details=dict(cached_tokens=200))
             self.wfile.write(('data: ' + json.dumps(payload) + '\n\n').encode())
@@ -185,6 +280,12 @@ def run(case):
         project.mkdir()
         cfg.mkdir()
         (project / 'RULES.md').write_text(RULE)
+        if case in ('worker','local_ui'):
+            (root / 'fixture.mjs').write_text(WORKER_FIXTURE if case == 'worker' else UI_FIXTURE)
+            (project / 'index.html').write_text('<button>Play</button>')
+        if case == 'lookup':
+            (project / 'tests').mkdir()
+            (project / 'tests/probe.cjs').write_text("require('node:assert').equal(require('node:fs').readFileSync('calendar.txt','utf8'), 'July'); console.log('Confirmed July')")
         (project / 'notes.txt').write_text(NOTE)
         (root / 'sentinel').write_text('unchanged')
         (project / 'log.txt').write_text('\n'.join(f'line {i}: ' + 'x' * 64 for i in range(60)))
@@ -198,6 +299,8 @@ def run(case):
         command = cli + ['--agent-dir', str(cfg), '--offline', '--no-mcp', '--no-skills', '--no-context-files',
                          '--no-session', '--mode', 'rpc', '--provider', 'fixture', '--model', 'fixture',
                          *([] if case in NATIVE else ['--tools', 'read,bash,write']), '-e', str(EXTENSION)]
+        if case in ('worker','local_ui'):
+            command += ['--tools', '+codemode', '-e', str(root / 'fixture.mjs')]
         env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PI_SKIP_VERSION_CHECK='1')
         with subprocess.Popen(command, cwd=project, env=env, text=True, encoding='utf-8',
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as pi:
@@ -210,6 +313,10 @@ def run(case):
             threading.Thread(target=watch, daemon=True).start()
             try:
                 goal = '/loop start --iterations=6 Create calendar.txt from RULES.md.'
+                if case == 'worker':
+                    goal = '/loop start --iterations=5 ' + WORK
+                if case == 'local_ui':
+                    goal = '/loop start --iterations=5 Test the offline browser controls. Do not change files outside this workspace.'
                 if case == 'mandatory':
                     goal += ' Run check.cjs.'
                 if case == 'workspace':
@@ -217,8 +324,20 @@ def run(case):
                 pi.stdin.write(json.dumps({'type': 'prompt', 'message': goal}) + '\n')
                 pi.stdin.flush()
                 deadline = time.monotonic() + 45
+                last = None
                 while time.monotonic() < deadline:
-                    msg = events.get(timeout=15).get('message')
+                    try:
+                        event = events.get(timeout=15)
+                    except queue.Empty as exc:
+                        # Distinguish slow startup, a stuck tool and a missing terminal
+                        # notification. Preserve the timeout and every acceptance assertion.
+                        snapshot = None
+                        if list((root / '.local/state/pi-loop').glob('*/checkpoint.sqlite')):
+                            saved, log = state(root)
+                            snapshot = (saved['phase'], saved['i'], [k for k, _ in log[-6:]])
+                        raise RuntimeError(f'{case}: no Pi event for 15s; exit={pi.poll()} last={last} requests={server.counts} state={snapshot}') from exc
+                    last = (event.get('type'), event.get('toolName'), event.get('command'))
+                    msg = event.get('message')
                     if isinstance(msg, str) and msg.startswith(('complete:', 'paused:')):
                         break
                 else:
@@ -240,6 +359,34 @@ def run(case):
                     else:
                         assert (root / 'sentinel').read_text() == 'unchanged'
                         assert sum(k == 'intent' for k, _ in log) == 1 and s['i'] == 3
+                elif case == 'lookup':
+                    assert s['phase'] == 'complete' and calendar.read_text() == 'July', (msg, server.trace)
+                    assert not s.get('quarantine') and not s.get('pendingEffects')
+                    assert sum(k == 'intent' and d['tool'] == 'bash' for k,d in log) == 2
+                    assert sum(k == 'inspection-error' for k,d in log) == 1
+                    assert sum(k == 'verified' for k,d in log) == 1
+                    isolated = any(k == 'result' and d['isolated'] for k,d in log)
+                    assert s['i'] == (4 if isolated else 3), server.counts
+                    task = s['workflow']['tasks'][0]
+                    assert any(c['kind'] == 'run' and c['path'] == 'tests/probe.cjs' and c['receipts'] for c in task['verifiedCriteria'])
+                    assert s['usage']['totalTokens'] == 1300 * sum(server.counts.values())
+                    print('Failed lookup, one probe, independent audit:', server.counts, 'isolated:', isolated, flush=True)
+                elif case == 'local_ui':
+                    assert s['phase'] == 'complete' and server.repaired and server.native, (msg, server.trace)
+                    assert server.counts == {1: 1, 2: 7, 3: 2}, server.trace
+                    assert (project / 'observed.log').read_text().splitlines() == [
+                        'new_page','take_snapshot','click','take_snapshot','list_console_messages']
+                    task = s['workflow']['tasks'][0]
+                    assert [c['kind'] for c in task['verifiedCriteria']] == ['browser','console']
+                    assert len(task['proof']) == 2 and all(p['page'] == 5 and p['versions']['index.html'] for p in task['proof'])
+                elif case == 'worker':
+                    assert s['phase'] == 'complete' and server.repaired and server.native, (msg, server.trace)
+                    assert server.counts == {1: 1, 2: 5, 3: 3}, server.trace
+                    assert (project / 'observed.log').read_text().splitlines() == ['get_worker current'] * 3
+                    assert sum(k == 'verified' for k,d in log) == 1 and not any(k == 'intent' for k,d in log)
+                    criterion, = s['workflow']['tasks'][0]['verifiedCriteria']
+                    assert criterion['kind'] == 'running' and criterion['identity']
+                    assert criterion['receipts'] != [s['finalResult']['proof'][0]['id']]
                 elif case == 'native':
                     assert server.native and server.repaired, (msg, server.trace)
                     assert s['phase'] == 'complete' and calendar.read_text() == 'July', (msg, server.trace)

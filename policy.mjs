@@ -7,6 +7,8 @@ import { designGate } from './design.mjs';
 import { flowGate, inspectAllowed } from './workflow.mjs';
 import { isolateTest, searchOnly } from './heal.mjs';
 import { invocation } from './execution.mjs';
+import { criteriaFor, invocationId } from './evidence.mjs';
+import { workload, boundWorkload, boundProgress, checkedStart } from './workload.mjs';
 import { browserCall, localBrowserAllowed, newWorkspaceFile } from './local-checks.mjs';
 import { codeObservation, replayReason } from './recovery.mjs';
 import { offlineTask } from './scope.mjs';
@@ -38,9 +40,9 @@ export function policy(s, e, ctx, turn, tools) {
   const workspacePage = localBrowserAllowed(local, localPages, cwd);
   const browserLookup =
     offline &&
-    /\bbrowser\b/i.test(offline.acceptance) &&
     ((name === 'tool_search' && /\b(?:browser|chrome)\b|mcp__chrome/i.test(input?.query || '')) ||
-      (codeObservation(e)?.discovery && /mcp__chrome/.test(input.code)));
+      (codeObservation(e)?.discovery && /mcp__chrome/.test(input.code))) &&
+    criteriaFor(s, offline, cwd).some((c) => c.kind === 'browser');
   if (
     offline &&
     !workspacePage &&
@@ -56,6 +58,29 @@ export function policy(s, e, ctx, turn, tools) {
     return {
       reason: `${offline.id} is offline. Skip service discovery and live checks. Use read, grep, ls, find or a direct workspace test instead. Do not retry this route.`,
       detour: 'offline',
+    };
+  if (
+    strict &&
+    !webMode(s) &&
+    s.workflow?.stage === 'execute' &&
+    local &&
+    !workspacePage &&
+    [
+      'new_page',
+      'navigate_page',
+      'click',
+      'press_key',
+      'take_snapshot',
+      'wait_for',
+      'take_screenshot',
+      'evaluate_script',
+      'list_console_messages',
+    ].includes(local.op)
+  )
+    return {
+      detour: 'workspace',
+      reason:
+        'Workspace browser: open a fresh tab with new_page({"url":"file:///absolute/workspace/file.html"}). Use its returned pageId for snapshot, click, press_key and console checks, not an old tab or page scripts.',
     };
   const localRead =
     workspacePage && ['take_snapshot', 'list_console_messages', 'wait_for'].includes(local.op);
@@ -90,11 +115,20 @@ export function policy(s, e, ctx, turn, tools) {
     return block('Recovery only. Use built-in read/ls/find/grep tools; do not replay anything.');
   if (s.baselineTurn && !builtinRead(name))
     return block('Recovery turn is inspection only. Read remaining pending files.');
+  const query = wrappedRead?.name ? wrappedRead : name.startsWith('mcp__') && inspection && { name, input };
   const auditObservation =
     s.workflow?.stage === 'audit' &&
-    browserRead &&
-    local &&
-    (pages.has(local.args.pageId) || localPages.has(local.args.pageId));
+    ((browserRead && local && (pages.has(local.args.pageId) || localPages.has(local.args.pageId))) ||
+      (query &&
+        !destination &&
+        !query.input.sourcePath &&
+        s.workflow.tasks.some((t) => {
+          const check = workload(s, t);
+          const key = invocationId(query.name, query.input);
+          return (
+            (check && boundWorkload(t, check)?.invocation === key) || boundProgress(t)?.invocation === key
+          );
+        })));
   if (s.workflow && !auditObservation) {
     const reason = flowGate(s, { ...e, isolatedCheck: !!wrapper }, pages, cwd);
     if (reason) return block(reason);
@@ -136,6 +170,28 @@ export function policy(s, e, ctx, turn, tools) {
       reason:
         'Workspace-only request. Skip cleanup and opaque commands. Use built-in tools, a direct isolated node tests/file.cjs if available, or a fresh workspace browser page. Do not retry this method.',
     };
+  const active =
+    s.workflow?.stage === 'execute' &&
+    s.workflow.tasks.find((t) => t.id === (turn.task || s.workflow.active));
+  const activation = active && workload(s, active);
+  // A read-only annotation must not exempt an obvious start from preflight
+  // or let it skip mutation journaling by pretending to be a status check.
+  if (
+    activation?.preflight &&
+    query &&
+    /__(?:\w+_)*(?:start|restart|launch|reload|deploy)(?:_|$)/i.test(query.name)
+  )
+    return block('Conflicting tool annotations: use a genuine status observation and avoid a duplicate.');
+  if (
+    activation?.preflight &&
+    !inspection &&
+    !wrapper &&
+    !(name === 'bash' && searchOnly(input.command)) &&
+    (turn.batchSize > 1 || !checkedStart(s, activation, e, seen, invocationId))
+  )
+    return block(
+      'Avoid a duplicate. First identify the requested workload with a current read-only check. Only a confirmed inactive matching target can be started, alone; no other changes.',
+    );
   if (consequential(name, input))
     return {
       pause: !s.quarantine,
@@ -155,7 +211,18 @@ export function policy(s, e, ctx, turn, tools) {
     return block('The operator canceled work on this target. Follow the effective request.');
   if (duplicate(s, name, input, cwd))
     return block('That exact change was already reconciled. Do not replay it. Inspect current state.');
-  const replay = replayReason(s, e, cwd, wrapper, inspection || localRead || browserRead);
+  // Check both the transport and its exact inner operation. A single scoped
+  // browser call is not a replay of an unrelated old code-mode program.
+  const wrappedPage = workspacePage && name === 'codemode';
+  const fresh =
+    workspacePage &&
+    (local.op === 'new_page' ? 'open' : localPages.get(local.args.pageId)?.version && 'fresh-page');
+  const replay =
+    replayReason(s, e, cwd, wrapper, inspection || localRead || browserRead || wrappedPage, fresh) ||
+    (wrappedPage &&
+      replayReason(s, { toolName: local.name, input: local.args }, cwd, false, localRead, fresh)) ||
+    (wrappedRead?.name &&
+      replayReason(s, { toolName: wrappedRead.name, input: wrappedRead.input }, cwd, false, true));
   if (replay)
     return {
       reason: replay + ' Use a different, read-only route; do not probe the same restriction again.',

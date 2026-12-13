@@ -153,6 +153,12 @@ export function opaqueResult(s, e, confined = false) {
     (x) => x.id === key && x.tool === e.toolName && x.result === 'pending',
   );
   if (!op) return false;
+  if (op.inspection && op.tool === 'bash' && op.command !== hash(String(e.input?.command || ''))) {
+    // The intent identifies a different operation. Never exempt the observed
+    // command as an inspection or assume we could identify a later replay.
+    delete op.inspection;
+    j.lostUncertain = true;
+  }
   op.result = e.isError || (e.details?.exitCode != null && e.details.exitCode !== 0) ? 'error' : 'returned';
   if (
     op.result === 'error' &&
@@ -166,7 +172,19 @@ export function opaqueResult(s, e, confined = false) {
   }
   if (confined) {
     op.isolated = true;
-    if (op.result === 'error') op.isolatedFailure = true;
+    if (op.result === 'error') {
+      op.isolatedFailure = true;
+      // An invisible browser executable in a mount namespace is not a failed
+      // assertion or permission to widen the sandbox. Persist no host path.
+      if (
+        e.content?.some((x) =>
+          /\bspawn(?:Sync)? [^\r\n]{0,400}(?:chrome(?:-headless-shell)?|chromium|firefox)(?:\.exe)? ENOENT\b/i.test(
+            x.text || '',
+          ),
+        )
+      )
+        op.launcherMissing = true;
+    }
   }
   record(s, 'result', { id: key, result: op.result, isolated: !!confined });
   return true;

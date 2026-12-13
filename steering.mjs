@@ -3,14 +3,8 @@
 import { hash, record } from './ledger.mjs';
 import { addRequirements, inferRequirements, localPath } from './verification.mjs';
 import { reopenTasks } from './evidence.mjs';
+import { clauses, instructions, newest, isQuestion, legacyQuestion } from './scope.mjs';
 
-const clauses = (text) =>
-  text
-    .split(
-      /(?<=[.!?;])\s+|\n+|\s+and\s+(?=(?:read|run|create|keep|preserve|write|implement|inspect|test)\b)/i,
-    )
-    .map((v) => v.trim())
-    .filter(Boolean);
 const key = (text) =>
   text
     .toLowerCase()
@@ -21,8 +15,6 @@ const files = (text, cwd) =>
   [...text.matchAll(/[\w./-]+\.[a-zA-Z][\w-]{0,12}\b/g)].map((m) => localPath(m[0], cwd)).filter(Boolean);
 const negative =
   /\b(?:cancel|drop|skip|remove the requirement|do not|don't|never|stop (?:running|creating|working on)|no longer)\b/i;
-const status =
-  /^(?:where are we|what(?:'s| is) (?:the )?(?:progress|status|left)|how (?:far|much|is)|why (?:is|are|has|did)|is (?:it|the|this)|are (?:we|you)|status\b)/i;
 export function steerKind(note) {
   if (
     /^(?:please )?(?:(?:pause|stop)(?: the loop| this run)?[.!]?$|(?:pause|stop) (?:the loop|this run)\b|pause(?:[.,!;:]| (?:while|so|for now)\b))/i.test(
@@ -30,11 +22,7 @@ export function steerKind(note) {
     )
   )
     return /^\s*(?:please )?stop/i.test(note) ? 'stop' : 'pause';
-  if (
-    (status.test(note) || /^(?:what|where|when|how|why|who|which|did you|can you tell me)\b/i.test(note)) &&
-    /\?$/.test(note)
-  )
-    return 'question';
+  if (isQuestion(note)) return 'question';
   if (/\bT[1-9]\d*\b/.test(note) && /\b(?:prioriti[sz]e|first|focus on|next)\b/i.test(note))
     return 'priority';
   if (
@@ -83,18 +71,41 @@ function addPriority(f, note, revision) {
   f.active = id;
   f.stage = 'execute';
 }
+function project(s, parts) {
+  s.effectiveClauses = newest(parts);
+  s.goal = 'Effective request (newest instruction wins on conflict):\n' + s.effectiveClauses.join('\n');
+}
+// Old controllers created a second action for a follow-up question. Retire
+// only matching, generic, independent chat tasks; keep the whole history.
+export function restoreIntent(s) {
+  if (!s.originalGoal || !s.goalAmendments?.length) return;
+  if (!s.effectiveClauses) project(s, instructions(s));
+  const f = s.workflow;
+  if (!f) return;
+  const questions = f.tasks.filter(
+    (t) => legacyQuestion(s, t) && !t.dependsOn.length && !f.tasks.some((x) => x.dependsOn.includes(t.id)),
+  );
+  if (questions.length && questions.length < f.tasks.length) {
+    (f.history ??= []).push({ reason: 'operator question', tasks: structuredClone(questions) });
+    for (const task of questions)
+      record(s, 'question-archived', { task: task.id, revision: task.operatorRevision });
+    retire(
+      f,
+      questions.map((t) => t.id),
+    );
+  }
+}
 export function amendGoal(s, note, cwd = process.cwd()) {
+  restoreIntent(s);
   const kind = steerKind(note),
-    f = s.workflow;
+    f = s.workflow,
+    before = instructions(s);
   if (!s.originalGoal) {
     s.originalGoal = s.goal;
     s.priorGoalNotes = [...(s.clarifications || [])];
   }
   s.goalVersion = (s.goalVersion || 0) + 1;
   const revision = s.goalVersion;
-  const before =
-    s.effectiveClauses ??
-    [s.originalGoal, ...(s.priorGoalNotes || []), ...(s.goalAmendments || [])].flatMap(clauses);
   (s.goalAmendments ??= []).push(note);
   (s.clarifications ??= []).push(note);
   s.reportRepair = false;
@@ -159,8 +170,7 @@ export function amendGoal(s, note, cwd = process.cwd()) {
   // Keep independent obligations in a compound sentence (e.g. run A and B).
   for (const req of s.requirements || [])
     if (!retained.some((x) => files(x, cwd).includes(req.path))) retained.push(`${req.kind} ${req.path}.`);
-  s.effectiveClauses = [...new Set([...retained, ...parts])];
-  s.goal = 'Effective request (newest instruction wins on conflict):\n' + s.effectiveClauses.join('\n');
+  project(s, [...retained, ...parts]);
   s.next = `Apply operator revision ${revision}: ${note}`;
   s.scope = 'Requested goal only';
   s.criteria = 'Derive from request';

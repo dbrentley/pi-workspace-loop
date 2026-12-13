@@ -82,6 +82,23 @@ export function rootMessage({ task, count }) {
       : task.blocker || task.acceptance;
   return `${task.id} (${count} downstream task${count === 1 ? '' : 's'} waiting): ${reason}`;
 }
+// On a new attempt retain findings as history, never as the new work order.
+// This concerns controller exhaustion, not a pause or a missing human input.
+export function resetAttempt(s, task, reason) {
+  if (
+    !/^(?:Four attempts without verified progress|Workflow needs attention|Controller stopped repeated )/.test(
+      reason,
+    )
+  )
+    return;
+  task.previousAttempt = { iteration: s.i, finding: task.lastFinding, remaining: task.remaining };
+  delete task.remaining;
+  delete task.lastFinding;
+  delete task.detours;
+  delete task.investigations;
+  s.reportRepair = false;
+  s.next = `Recheck ${task.id} against its current acceptance only. Discard the failed method. Use the smallest current check, not a rebuild.`;
+}
 export function retryRoot(s, resume = false, note = '') {
   const f = s.workflow;
   const roots = blockedRoots(f);
@@ -103,6 +120,7 @@ export function retryRoot(s, resume = false, note = '') {
       });
   if (!pick) return false;
   const { task, count } = pick;
+  resetAttempt(s, task, task.blocker);
   task.state = 'todo';
   task.reassessed = true;
   if (resume) {

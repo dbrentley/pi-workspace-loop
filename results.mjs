@@ -2,6 +2,8 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { current } from './evidence.mjs';
+import { legacyQuestion } from './scope.mjs';
+import { unsupportedStatus } from './workload.mjs';
 import { nextTask, blockedRoots, rootMessage } from './scheduling.mjs';
 const line = (s) =>
   String(s || '')
@@ -82,13 +84,17 @@ export function nextLabel(s) {
   const root = f?.stage === 'execute' && blockedRoots(f)[0];
   return line(root ? rootMessage(root) : s.next);
 }
+function unsupported(s, t) {
+  return legacyQuestion(s, t) || unsupportedStatus(s, t);
+}
 function historical(s, cwd) {
+  if (s.workflow?.tasks.some((t) => unsupported(s, t))) return true;
   return [...(s.finalResult?.proof || []), ...(s.workflow?.tasks || []).flatMap((t) => t.proof || [])].some(
     (p) => !current(p, cwd),
   );
 }
 export function goalCard(s, cwd) {
-  const tasks = (s.workflow?.tasks || []).filter((t) => t.state === 'verified');
+  const tasks = (s.workflow?.tasks || []).filter((t) => t.state === 'verified' && !unsupported(s, t));
   const proof = [...(s.finalResult?.proof || s.evidence || []), ...tasks.flatMap((t) => t.proof || [])];
   return (
     proofCard(
@@ -106,9 +112,11 @@ export function resultsText(s, cwd) {
   const cards = (s.workflow?.tasks || [])
     .filter((t) => t.state === 'verified')
     .map((t) =>
-      t.proof?.some((p) => !current(p, cwd))
-        ? proofCard('Historical — evidence changed for ' + t.id, t.summary, t.proof, cwd)
-        : taskCard(t, cwd),
+      unsupported(s, t)
+        ? proofCard('Historical — status only, not verified: ' + t.id, t.summary, t.proof, cwd)
+        : t.proof?.some((p) => !current(p, cwd))
+          ? proofCard('Historical — evidence changed for ' + t.id, t.summary, t.proof, cwd)
+          : taskCard(t, cwd),
     );
   const f = s.workflow;
   const history = [...(f?.history || []), ...(f?.previousBoard?.length ? [{ tasks: f.previousBoard }] : [])];

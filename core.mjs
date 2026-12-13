@@ -9,10 +9,10 @@ import {
   unresolved,
 } from './verification.mjs';
 import { hash, record } from './ledger.mjs';
-import { proofOf, resolveChecks, verifyLegacy } from './evidence.mjs';
+import { proofOf, readCoverage, resolveChecks, verifyLegacy } from './evidence.mjs';
 export { hash, store } from './ledger.mjs';
 export { receipt, proofOf } from './evidence.mjs';
-export const coreVersion = '3.0.1';
+export const coreVersion = '3.0.2';
 const suspect =
   /(?:-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{8,}|\bBearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|:\/\/[^\s/]+:[^\s/]+@)/i;
 class ReportError extends Error {}
@@ -153,8 +153,30 @@ export function finish(s, r, receipts, env = {}) {
     // New filenames and log timestamps are not progress. Count a baseline once,
     // newly satisfied obligations, changed deliverables and accepted milestones.
     const baseline = task + ':baseline';
-    progress = advanced || env.verifiedTransition === true || (!seen[baseline] && !!hits.length);
+    progress = env.verifiedTransition === true || (!seen[baseline] && !!hits.length);
     if (hits.length) seen[baseline] = true;
+    // Re-observing an obligation after a shell call invalidated its fast
+    // cache must not buy unlimited identical working checkpoints.
+    if (advanced)
+      for (const v of staged.requirements.filter((v) => v.proof)) {
+        const key = task + ':requirement:' + v.id + ':' + hash(JSON.stringify(v.versions || {}));
+        if (!seen[key]) progress = true;
+        seen[key] = true;
+      }
+    // Monotonic coverage of an actual required version is progress even
+    // across several short handoffs. Offset/receipt churn alone is not.
+    if (!env.completing && r.state === 'more')
+      for (const p of env.documents || []) {
+        const read = hits.find((v) => v.subject === p && v.versions?.[p]);
+        if (!read) continue;
+        const key = task + ':lines:' + hash(p) + ':' + read.versions[p];
+        const gap = readCoverage(receipts, p, env.cwd);
+        const count = gap.complete ? Number.MAX_SAFE_INTEGER : gap.count || 0;
+        if (count > (seen[key] || 0)) {
+          seen[key] = count;
+          progress = true;
+        }
+      }
     for (const p of env.targets || []) {
       const digest = hits.find((x) => x.versions?.[p])?.versions[p];
       if (digest && !seen[task + ':' + digest]) {

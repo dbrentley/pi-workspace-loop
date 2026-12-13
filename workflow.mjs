@@ -1,7 +1,7 @@
 // Default /loop start workflow. State is ordinary JSON in the workspace checkpoint.
 // No command in this module executes project code or fetches a document itself.
 import path from 'node:path';
-import { existsSync, statSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { clean, finish, halt, remaining, hash } from './core.mjs';
 import { record } from './ledger.mjs';
@@ -14,6 +14,7 @@ import {
   criteriaFor,
   classifyCitations,
   verifyAudit,
+  rangeCoverage,
   refreshEvidence,
   reopenTasks as reopen,
   version,
@@ -294,6 +295,18 @@ function auditTargets(f, cwd) {
           ...new Set(
             t.proof.flatMap((p) => [p.path, p.url, ...Object.keys(p.versions || {})]).filter(Boolean),
           ),
+          ...(t.verifiedCriteria || [])
+            .filter((c) => c.kind === 'increase' && c.invocation)
+            .map(
+              (c) =>
+                `verify XP increase with two fresh ${t.proof.find((p) => p.invocation === c.invocation)?.kind} observations using the same query and target`,
+            ),
+          ...(t.verifiedCriteria || [])
+            .filter((c) => c.kind === 'running')
+            .map(
+              (c) =>
+                `repeat the same read-only ${t.proof.find((p) => p.invocation === c.invocation)?.kind} query for the same target; identify the active workload again. No start or change.`,
+            ),
         ].join(', ') +
         [
           ...new Set(
@@ -337,6 +350,8 @@ function briefOf(value, previous) {
   return brief;
 }
 function workOrder(s, t, cwd) {
+  const checks = criteriaFor(s, t, cwd);
+  const browser = checks.some((c) => c.kind === 'browser');
   const files = [
     ...new Set([
       ...(t.inputs || []),
@@ -349,16 +364,29 @@ function workOrder(s, t, cwd) {
     .map((p) => p.id + ': ' + (p.summary || p.outcome).slice(0, 240));
   return [
     offlineTask(s) &&
-      `OFFLINE TASK ${t.id} ONLY. No service discovery, network or live actions. Use direct workspace tools, not codemode.`,
+      `OFFLINE TASK ${t.id} ONLY. No service discovery, network or live actions. Use direct workspace tools${browser ? ' or a single scoped local browser call' : ', not codemode'}.`,
     `CURRENT TASK ${t.id}: ${t.outcome}`,
     `Requirement: ${t.requirement}\nAcceptance: ${t.acceptance}`,
-    `Checks: ${JSON.stringify(criteriaFor(s, t, cwd))}. Read actual outputs and verify behavior after the last mutation or shell call.`,
+    `Checks: ${JSON.stringify(checks)}. Read actual outputs and verify behavior after the last mutation or ordinary shell call.`,
+    !browser &&
+      checks.some((c) => c.kind === 'run') &&
+      'Run the named script directly. Record its actual outputs. Do not perform a later task’s comparison here.',
+    checks.some((c) => c.kind === 'increase') &&
+      'Cite two chronological XP measurements on the same subject showing an actual gain. Online or running status is not progress.',
+    checks.some((c) => c.kind === 'running') &&
+      'Inspect first. Use a read-only status tool returning the specific script/worker/service name and running state together. An active host or CODE alone proves neither identity nor gain. If already active, do not start another. If identity is unknown, do not guess, reload, deploy or change anything. If safe observations cannot resolve it, report the specific missing identity or duplicate risk. Distinguish actual XP measurements from activation.',
+    checks.some((c) => c.kind === 'documentation') &&
+      'For documentation cite the current relevant passage with read (offset and limit), not a whole progress log. Keep the execution ID.',
+    browser &&
+      !s.reportRepair &&
+      'Use the scoped Chrome tools, not a host browser launcher inside an isolated test: home caches and the host browser may be inaccessible there. For local UI checks use new_page with the actual workspace HTML file URL, not navigate_page on an old tab. On the returned pageId use take_snapshot, click or press_key, observe the result and list_console_messages. If only code mode exposes Chrome, use one literal call at a time, e.g. return await tools.mcp__chrome__new_page({"url":"file:///absolute/path/to/file.html"}); use the available Chrome namespace. No inline scripts.',
+    s.stalls >= 2 &&
+      'Change approach. Prior proposed next steps did not advance this task. Follow the acceptance above, not a request to lift a guard or repeat a passed check.',
     prior.length && 'Prerequisites: ' + prior.join('; '),
     files.length && 'Relevant paths: ' + JSON.stringify(files.slice(-16)),
     t.recheck &&
       `RECHECK ${t.id}: verify existing work, do not rebuild or replay. Historical only: ${t.previous?.summary?.slice(0, 440) || 'unversioned'}. Report working with the real gap before implementation.`,
     workMemory(t, cwd),
-    `Project constraints and context (newest instruction wins), not additional tasks: ${taskGoal(s, t)}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -370,7 +398,13 @@ export function flowPrompt(s, base, cwd, native = false) {
   if (web && stage === 'execute') return base;
   const task = stage === 'execute' && f.tasks.find((t) => t.id === f.active);
   const decisions = (s.decisions || [])
-    .filter((d) => d.revision === (s.goalVersion || 0) && (task ? d.task === task.id : stage === 'audit'))
+    .filter(
+      (d) =>
+        d.revision === (s.goalVersion || 0) &&
+        task &&
+        d.task === task.id &&
+        (!task.previousAttempt || d.iteration > task.previousAttempt.iteration),
+    )
     .slice(-4);
   const next =
     task &&
@@ -382,9 +416,7 @@ export function flowPrompt(s, base, cwd, native = false) {
       : s.next;
   return [
     `[pi-loop ${s.id} ${s.i}]`,
-    task
-      ? workOrder(s, task, cwd)
-      : `Goal: ${s.goal}\n${s.goalVersion ? '' : (s.clarifications || []).join('\n')}`,
+    task && workOrder(s, task, cwd),
     f.brief &&
       !offlineTask(s) &&
       `Planning notes, subordinate to user requirements: ${JSON.stringify(f.brief)}`,
@@ -399,6 +431,11 @@ export function flowPrompt(s, base, cwd, native = false) {
     playbook(stage),
     stage === 'audit' && boardExcerpt(f),
     stage === 'audit' && auditTargets(f, cwd),
+    // The board, source summaries and model decisions cannot override the
+    // operator just because they were rendered later in an older prompt.
+    task
+      ? `Project constraints and context, not additional tasks (oldest to newest; latest operator instruction wins on conflict): ${taskGoal(s, task)}`
+      : `Goal: ${s.goal}\n${s.goalVersion ? '' : (s.clarifications || []).join('\n')}`,
     stage === 'audit' && web
       ? 'Use HTTPS new_page and take_snapshot. Deliver the source-linked answer ending with SOURCE QUOTE: exact snapshot text.'
       : contract(stage, native),
@@ -445,35 +482,26 @@ export function markSource(s, e, r, pages, cwd) {
   if (e.toolName === browser + 'take_snapshot') r.sourceKey = keyUrl(pages.get(e.input.pageId));
   if (e.toolName === 'read') r.offset = e.input.offset || 1;
 }
-function inspected(src, seen) {
+function inspected(src, seen, instruction) {
   const reads = seen.filter((r) => r.sourceKey === src.key);
-  if (src.kind === 'url') return reads;
-  if (
-    !reads.length ||
-    statSync(src.key).size > 4 + 2 * reads.reduce((a, r) => a + Buffer.byteLength(r.body) + 1, 0)
-  )
-    return [];
-  const lines = readFileSync(src.key, 'utf8').replace(/\r\n/g, '\n').split('\n');
-  if (lines.at(-1) === '') lines.pop();
-  const covered = new Set();
-  for (const r of reads) {
-    let i = (r.offset || 1) - 1;
-    for (const line of r.body.replace(/\r\n/g, '\n').split('\n')) {
-      if (i >= lines.length || lines[i] !== line) break;
-      covered.add(i++);
-    }
-  }
-  return covered.size === lines.length ? reads : [];
+  const gap = src.kind === 'url' ? { complete: !!reads.length } : rangeCoverage(reads, src.key);
+  if (gap.complete) return reads;
+  if (instruction)
+    throw Error(
+      instruction +
+        (gap.limit ? ` Missing: read offset=${gap.offset} limit=${gap.limit}. Keep prior ranges.` : ''),
+    );
+  return [];
 }
 function collect(f, report, seen) {
   const notes = [];
   for (const src of f.sources) {
     const entry = report.sources?.find((v) => v?.id === src.id);
-    const matches = inspected(src, seen);
-    if (!matches.length)
-      throw Error(
-        `Read all of ${src.id} (${src.ref}) this iteration, continuing at the next offset if truncated.`,
-      );
+    const matches = inspected(
+      src,
+      seen,
+      `Read all of ${src.id} (${src.ref}) this iteration, continuing at the next offset if truncated.`,
+    );
     if (
       !entry ||
       typeof entry.match !== 'string' ||
@@ -709,7 +737,7 @@ export function finishWorkflow(s, r, seen, env) {
         ...f.sources,
         ...(f.designFile ? [{ kind: 'file', key: abs(f.designFile, env.cwd), ref: f.designFile }] : []),
       ])
-        if (!inspected(src, seen).length) throw Error('Reinspect ' + src.ref + ' against the final result.');
+        inspected(src, seen, 'Reinspect ' + src.ref + ' against the final result.');
       finish(s, normalize(r, s, null), seen, {
         ...env,
         criterion: 'audit',
@@ -770,19 +798,16 @@ export function finishWorkflow(s, r, seen, env) {
     if (r.state === 'done') report.state = 'more';
     const completing = r.state === 'done';
     let proof, contract;
+    const checks = criteriaFor(s, t, env.cwd);
     finish(s, report, seen, {
       ...env,
       completing,
       verifiedTransition: completing,
       criterion: t.id,
+      documents: checks.filter((c) => c.kind === 'file').map((c) => c.path),
       targets: [
         ...new Set(
-          [
-            ...outputs(t.outcome, env.cwd),
-            ...outputs(s.goal, env.cwd),
-            ...(f.outputs || []),
-            ...(t.criteria || []),
-          ]
+          checks
             .map((x) => x.path)
             .concat(t.inputs || [], t.touched || [])
             .filter(Boolean),
@@ -790,7 +815,14 @@ export function finishWorkflow(s, r, seen, env) {
       ],
       validate: (hits, evidence, staged) => {
         if (!completing) return;
-        contract = verifyTask({ ...s, requirements: staged.requirements }, t, hits, seen, env.cwd);
+        contract = verifyTask(
+          { ...s, requirements: staged.requirements },
+          t,
+          hits,
+          seen,
+          env.cwd,
+          report.action,
+        );
         for (const p of evidence) p.versions = { ...p.versions, ...contract.linked };
       },
       accept: (e) => (proof = e),
@@ -844,30 +876,35 @@ export function finishWorkflow(s, r, seen, env) {
   } catch (e) {
     bad(s, e.message);
   } finally {
-    // A stuck criterion is not a reason to stop unrelated, authorized work.
-    const active = f.tasks.find((t) => t.id === f.active && t.state === 'doing');
-    if (
-      s.phase === 'paused' &&
-      active &&
-      f.stage === 'execute' &&
-      /^(?:Four attempts|Workflow needs attention)/.test(s.reason) &&
-      f.tasks.some((t) => ready(f, t)) &&
-      remaining(s) > 0 &&
-      (s.max == null || s.i < s.max)
-    ) {
-      active.state = 'blocked';
-      active.blocker = s.reason;
-      Object.assign(s, {
-        phase: 'active',
-        pid: process.pid,
-        since: Date.now(),
-        stalls: 0,
-        reason: '',
-        reportRepair: false,
-      });
-      record(s, 'deferred', { task: active.id });
-      advance(s);
-    }
+    deferExhausted(s);
+  }
+}
+// Use the same scheduler on *every* normal exhaustion path, including a
+// settled inspection. Never schedule through unresolved effects or a limit.
+export function deferExhausted(s) {
+  const f = s.workflow;
+  if (s.phase !== 'paused' || f?.stage !== 'execute' || s.needsInspection || s.pendingEffects || s.design)
+    return;
+  const active = f.tasks.find((t) => t.id === f.active && t.state === 'doing');
+  if (
+    active &&
+    /^(?:Four attempts|Workflow needs attention)/.test(s.reason) &&
+    f.tasks.some((t) => ready(f, t)) &&
+    remaining(s) > 0 &&
+    (s.max == null || s.i < s.max)
+  ) {
+    active.state = 'blocked';
+    active.blocker = s.reason;
+    Object.assign(s, {
+      phase: 'active',
+      pid: process.pid,
+      since: Date.now(),
+      stalls: 0,
+      reason: '',
+      reportRepair: false,
+    });
+    record(s, 'deferred', { task: active.id });
+    advance(s);
   }
 }
 function normalize(r, s, t) {

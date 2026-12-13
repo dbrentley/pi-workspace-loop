@@ -1,5 +1,5 @@
 import { finish, halt } from './core.mjs';
-import { finishWorkflow, redirectDetour } from './workflow.mjs';
+import { finishWorkflow, redirectDetour, deferExhausted } from './workflow.mjs';
 import { finishDesign } from './design.mjs';
 import { webMode, webReport } from './web.mjs';
 import { unresolved } from './verification.mjs';
@@ -53,6 +53,7 @@ export function settleTurn(s, turn, ctx) {
   }
   if (mode === 'inspection') {
     finishInspection(s, last, turn.initialPaths);
+    deferExhausted(s);
     return;
   }
   settleOperations(s);

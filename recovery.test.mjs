@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { start, store, hash, receipt, proofOf } from './core.mjs';
@@ -647,6 +648,522 @@ test('field shape: 12 previous-session holds, two source roles, eleven verified,
   assert.equal(f.s.workflow.tasks.filter((t) => t.state === 'blocked').length, 2);
   assert.equal(f.s.quarantine.journal.operations.length, 12);
   assert.match(f.enter(), /Verify travel and matching reward/);
+});
+
+const receiptId = (result) => /Loop receipt (\w+)/.exec(result.content.at(-1).text)[1];
+
+for (const iteration of [66, 85])
+  test(`field resume ${iteration}: a misclassified baseline can pass, then a fresh local page can measure UI despite old holds`, async (t) => {
+    let url;
+    const f = run(
+      t,
+      (s, cwd) => {
+        mkdirSync(path.join(cwd, 'tests'));
+        writeFileSync(path.join(cwd, 'tests/sim.test.mjs'), 'simulation');
+        url = pathToFileURL(path.join(cwd, 'index.html')).href;
+        const old = (tool, input, pageId) => ({
+          tool,
+          iteration: 40,
+          result: 'returned',
+          subjects: [],
+          resource: pageId ? hash(String(pageId)) : undefined,
+          fingerprint: hash(tool + '\0' + JSON.stringify(input)),
+        });
+        const stale =
+          iteration === 66
+            ? 'Wait until the browser gate is lifted. Navigate old tab 1.'
+            : 'Use evaluate_script and window.SK.runAuto on every seed.';
+        Object.assign(s, {
+          i: iteration,
+          reason: 'Four attempts without verified progress. ' + stale,
+          stalls: 4,
+          next: stale,
+          goal: 'Verify baseline and play in the browser. Do not publish or change files outside this workspace.',
+          quarantine: {
+            journal: {
+              operations: [
+                old('mcp__chrome__new_page', { url }),
+                old('codemode', { code: 'old wrapper' }),
+                old('mcp__chrome__click', { pageId: 2, uid: 'ancienne' }, 2),
+              ],
+            },
+          },
+        });
+        s.workflow.tasks = validateTasks([
+          {
+            id: 'T1',
+            dependsOn: [],
+            outcome: 'Re-verify offline baseline of index.html',
+            requirement: 'Simulation, speed, handoff',
+            acceptance:
+              '`node tests/sim.test.mjs` prints ALL PASS and metrics recorded verbatim for the browser read-back comparison',
+          },
+          {
+            id: 'T2',
+            dependsOn: ['T1'],
+            outcome: 'Offline browser verification',
+            requirement: 'Play in the browser',
+            acceptance: 'In a browser click Play then inspect victory with zero console messages.',
+          },
+        ]);
+        Object.assign(s.workflow.tasks[0], {
+          lastFinding: stale,
+          remaining: stale,
+          detours: 2,
+          investigations: 1,
+        });
+      },
+      true,
+    );
+    f.write('index.html', '<title>Run</title>');
+    await f.cmd('resume');
+    const p = f.enter();
+    assert.match(p, /"kind":"run"/);
+    assert.doesNotMatch(p, /lifted|old tab 1|"kind":"browser"|evaluate_script|window.SK.runAuto/);
+    const call = f.call('bash', { command: 'node tests/sim.test.mjs' });
+    if (call.gate?.block) {
+      assert.match(call.gate.reason, /workspace/i);
+      t.skip('strict execution needs Bubblewrap');
+      return;
+    }
+    assert.match(call.event.input.command, /bwrap/);
+    const measurement = f.emit('tool_result', {
+      ...call.event,
+      content: [{ type: 'text', text: '160 checks; ALL PASS' }],
+    });
+    assert.match(
+      (await f.checkpoint('verified', { evidence: [receiptId(measurement)] })).content[0].text,
+      /submitted/,
+    );
+    f.settle();
+    assert.equal(f.s.workflow.tasks[0].proof[0].versions['index.html'], hash('<title>Run</title>'));
+    const ui = f.enter();
+    assert.match(ui, /CURRENT TASK T2/);
+    assert.match(ui, /new_page/);
+    if (iteration === 85) {
+      f.write('tests/ui.cjs', 'browser launcher');
+      f.tool(
+        'bash',
+        { command: 'node tests/ui.cjs' },
+        'Error: spawn /home/operator/.cache/ms-playwright/chromium/chrome-headless-shell ENOENT',
+        true,
+      );
+      assert.match(advice(f, ui), /isolated.*launcher.*new_page/i);
+      f.settle();
+      const recovered = f.enter();
+      assert.match(recovered, /launcher unavailable in isolation/i);
+      assert.doesNotMatch(recovered, /\/home\/operator|diagnose failed assertions/i);
+      assert.equal(f.s.workflow.active, 'T2');
+      assert.equal(f.s.needsInspection, false);
+    }
+    assert.ok(f.call('mcp__chrome__navigate_page', { pageId: 1, url }).gate.block);
+    f.tool(
+      'codemode',
+      { code: `return await tools.mcp__chrome__new_page({url: ${JSON.stringify(url)}});` },
+      `## Pages\n1: about:blank\n2: Run (${url}) [selected]`,
+    );
+    const wrap = (name, input) => ({
+      code: `return await tools.mcp__chrome__${name}(${JSON.stringify(input)});`,
+    });
+    const blank = f.tool('codemode', wrap('take_snapshot', { pageId: 2 }), 'uid=1_2 button "Play"');
+    assert.match(
+      (await f.checkpoint('verified', { evidence: [receiptId(blank)] })).content[0].text,
+      /interaction/,
+    );
+    f.tool('codemode', wrap('click', { pageId: 2, uid: '1_2' }), 'Clicked Play');
+    const snapshot = f.tool('mcp__chrome__take_snapshot', { pageId: 2 }, 'Victory!');
+    const consoleCheck = f.tool(
+      'codemode',
+      wrap('list_console_messages', { pageId: 2 }),
+      'No console messages found.',
+    );
+    assert.match(
+      (await f.checkpoint('verified', { evidence: [receiptId(snapshot), receiptId(consoleCheck)] }))
+        .content[0].text,
+      /submitted/,
+    );
+    f.settle();
+    assert.equal(f.s.workflow.stage, 'audit');
+    assert.equal(f.s.quarantine.journal.operations.length, 3);
+    assert.equal(f.history().filter((e) => e.kind === 'verified').length, 2);
+    f.write('index.html', 'different runtime');
+    assert.match(f.enter(), /CURRENT TASK T1/);
+  });
+
+test('a changed local file cannot certify a stale tab, and takeover cancels the tab grant', async (t) => {
+  let url;
+  const f = run(
+    t,
+    (s, cwd) => {
+      s.goal = 'Test a browser. Do not change files outside this workspace.';
+      url = pathToFileURL(path.join(cwd, 'index.html')).href;
+    },
+    true,
+  );
+  f.write('index.html', 'first');
+  await f.cmd('resume');
+  f.enter();
+  const tab = () => f.tool('mcp__chrome__new_page', { url }, `## Pages\n3: Test (${url}) [selected]`);
+  tab();
+  f.tool('mcp__chrome__take_snapshot', { pageId: 3 }, 'First version');
+  f.write('index.html', 'second');
+  assert.ok(f.call('mcp__chrome__take_snapshot', { pageId: 3 }).gate.block);
+  tab();
+  f.tool('mcp__chrome__take_snapshot', { pageId: 3 }, 'Second version');
+  f.settle();
+  await f.cmd('pause');
+  await f.cmd('resume');
+  f.enter();
+  assert.ok(f.call('mcp__chrome__click', { pageId: 3, uid: '1_2' }).gate.block);
+});
+
+for (const iteration of [614, 657])
+  test(`field resume ${iteration}: a failed lookup and a passed bank test need only a current tracker passage, not another recovery`, async (t) => {
+    const f = run(
+      t,
+      (s, cwd) => {
+        const goal = 'Follow SPEC.md. Keep COVERAGE.md current. Do not deploy.';
+        const put = (p, body) => writeFileSync(path.join(cwd, p), body);
+        put('SPEC.md', 'Run a bank trip.');
+        put('COVERAGE.md', 'Checked Frog bank recovery.\n' + 'other data\n'.repeat(6000));
+        mkdirSync(path.join(cwd, 'tests'));
+        mkdirSync(path.join(cwd, '.cache'));
+        put('tests/trip.cjs', 'Trip test');
+        put('.cache/data.js', 'Pinned world');
+        Object.assign(s, {
+          i: iteration,
+          goal,
+          next: 'Read 441 lines, over and over.',
+          reason: 'Four attempts without verified progress. Repeated tool failures on T13.',
+          recoveryFailures: 4,
+          lastFailedTask: 'T13',
+          stalls: 3,
+        });
+        s.workflow.sources = sourcesFor(goal, cwd);
+        s.workflow.tasks = validateTasks([
+          {
+            id: 'T13',
+            dependsOn: [],
+            outcome: 'Recover the Frog trip after reload',
+            requirement: 'Safe recovery',
+            acceptance:
+              'Run the shipped player offline with mocked APIs. One bank deposit and a safe return to camp. Update COVERAGE.md and the operator guide.',
+          },
+          {
+            id: 'T14',
+            dependsOn: ['T13'],
+            outcome: 'Next fixture',
+            requirement: 'Integration',
+            acceptance: 'Inspect app.txt',
+          },
+        ]);
+        Object.assign(s.workflow.tasks[0], {
+          remaining: s.next,
+          previous: {
+            summary: 'Received a reply',
+            proof: [
+              {
+                kind: 'execution',
+                runs: ['tests/trip.cjs'],
+                arguments: ['.cache/data.js'],
+                versions: { 'tests/trip.cjs': hash('Trip test'), '.cache/data.js': hash('Pinned world') },
+              },
+            ],
+          },
+        });
+        if (iteration === 657) {
+          const amendments = [
+            'Start the basic leveling script for my character. First check whether it is already running so there is no duplicate. Keep development tests offline. Do not deploy or expand permissions.',
+            'Are you going to start a script or is my character going to sit idle?',
+          ];
+          const blocker =
+            'Controller stopped repeated unchanged reads without progress on T13. No new authorization requested.';
+          const originalGoal = goal + ' Do not start live gameplay during development.';
+          const priorGoalNotes = [
+            'Use both cached inputs; do not start live gameplay.',
+            'Start a script now',
+          ];
+          Object.assign(s, {
+            goalVersion: 2,
+            goalAmendments: amendments,
+            originalGoal,
+            goal: [originalGoal, ...priorGoalNotes, ...amendments].join('\n'),
+            priorGoalNotes,
+            clarifications: [...priorGoalNotes, ...amendments],
+            decisions: [
+              {
+                task: 'T24',
+                iteration: 657,
+                revision: 2,
+                kind: 'inference',
+                description: 'Earlier restriction supersedes the leveling exception.',
+              },
+            ],
+            reason: 'No runnable tasks: T13 (0 downstream tasks waiting): ' + blocker,
+          });
+          const trip = s.workflow.tasks[0];
+          Object.assign(trip, {
+            state: 'blocked',
+            reassessed: true,
+            blocker,
+            dependsOn: ['T12'],
+            remaining: 'Re-read 121–351 and 358–441 verbatim.',
+          });
+          const old = receipt(
+            'mcp__fixture__browser_code_status',
+            { content: [{ type: 'text', text: 'CODE running.' }] },
+            {},
+            cwd,
+            { observed: true },
+          );
+          const read = receipt(
+            'read',
+            { content: [{ type: 'text', text: 'July' }] },
+            { path: 'app.txt' },
+            cwd,
+          );
+          s.workflow.tasks = Array.from({ length: 27 }, (_, i) => {
+            const id = 'T' + (i + 1),
+              rev = id === 'T24' ? 1 : id === 'T27' ? 2 : null;
+            if (id === 'T13') return trip;
+            const r = rev ? old : read;
+            return {
+              id,
+              operatorRevision: rev,
+              state: 'verified',
+              outcome: rev ? amendments[rev - 1] : 'Inspect app.txt',
+              dependsOn: [],
+              requirement: 'Apply current instructions',
+              acceptance: rev
+                ? 'Verify the requested change with actual evidence; a promise is not completion.'
+                : 'Inspect app.txt',
+              proof: [proofOf(r, 'Earlier observation', id)],
+              verifiedCriteria: [{ kind: rev ? 'outcome' : 'file', receipts: [r.digest] }],
+            };
+          });
+          s.quarantine = {
+            journal: {
+              operations: [{ tool: 'bash', result: 'pending', fingerprint: hash('unresolved') }],
+              paths: [],
+              opaque: true,
+            },
+          };
+        }
+      },
+      true,
+    );
+    await f.cmd('resume');
+    const prompt = f.enter();
+    assert.match(prompt, /tests\/trip.cjs.*\.cache\/data.js/);
+    assert.doesNotMatch(prompt, /441 lines|121–351|358–441|start a script now|supersedes|basic leveling/i);
+    if (iteration === 657) {
+      assert.equal(f.s.workflow.tasks.filter((t) => t.state === 'verified').length, 24);
+      assert.equal(f.s.workflow.active, 'T13');
+      assert.equal(f.s.quarantine.journal.operations[0].fingerprint, hash('unresolved'));
+      assert.equal(f.s.workflow.history.at(-1).tasks[0].id, 'T27');
+    }
+    assert.equal(
+      f.tool('bash', { command: 'ls .cache/*data* .cache/*common*' }, 'no such file', true),
+      undefined,
+    );
+    f.tool('bash', { command: "sha256sum .cache/data.js; find . -name 'data.js'" }, 'data checksum');
+    const pass = f.tool(
+      'bash',
+      { command: 'node tests/trip.cjs .cache/data.js' },
+      'Frog bank: 1 unresolved deposit, 31 checked return legs, 2 camp-only attacks',
+    );
+    const id = receiptId(pass);
+    const failed = await f.checkpoint('verified', { evidence: [id] });
+    assert.match(failed.content[0].text, /passage/);
+    const record = f.tool(
+      'read',
+      { path: 'COVERAGE.md', offset: 1, limit: 1 },
+      'Checked Frog bank recovery.',
+    );
+    assert.match(
+      (await f.checkpoint('verified', { evidence: [id, receiptId(record)] })).content[0].text,
+      /submitted/,
+    );
+    f.settle();
+    assert.equal(f.s.stalls, 0);
+    assert.equal(f.s.needsInspection, false);
+    assert.equal(f.s.workflow.tasks.find((t) => t.id === 'T13').state, 'verified');
+    assert.equal(f.history().filter((x) => x.kind === 'inspection-error').length, 1);
+    assert.equal(f.history().filter((x) => x.kind === 'intent' && x.data.tool === 'bash').length, 3);
+    if (iteration === 614) assert.match(f.enter(), /CURRENT TASK T14/);
+    else {
+      const next = f.enter();
+      assert.match(next, /CURRENT TASK T24/);
+      assert.match(next, /"kind":"running"/);
+      assert.doesNotMatch(next, /supersedes|sit idle|121–351/);
+      assert.ok(
+        next.lastIndexOf('Start the basic leveling script') > next.lastIndexOf('do not start live gameplay'),
+      );
+      assert.equal(f.s.workflow.tasks.filter((t) => t.state === 'verified').length, 25);
+      assert.equal(f.history().filter((e) => e.kind === 'verified').length, 1);
+    }
+  });
+
+test('a bounded lookup after a successful test preserves that measurement, not one from a changed file or mixed batch', async (t) => {
+  const f = run(t, null, true);
+  f.write('probe.cjs', 'original');
+  await f.cmd('resume');
+  f.enter();
+  const id = receiptId(f.tool('bash', { command: 'node probe.cjs' }, 'PASS July'));
+  f.tool('bash', { command: 'ls .cache/*data*' }, 'no such file', true);
+  const submit = () => f.checkpoint('working', { next: 'Verify the named calendar output', evidence: [id] });
+  assert.match((await submit()).content[0].text, /submitted/);
+  f.settle();
+  assert.equal(f.s.phase, 'active');
+  assert.ok(!f.s.pendingEffects);
+  f.enter();
+  f.tool('bash', { command: 'node probe.cjs' }, 'PASS July');
+  f.write('probe.cjs', 'changed');
+  f.tool('bash', { command: 'ls .cache/*data*' }, 'no such file', true);
+  assert.match((await submit()).content[0].text, /stale/);
+  f.write('probe.cjs', 'original');
+  f.tool('bash', { command: 'node probe.cjs' }, 'PASS July');
+  batch(f, 7, [
+    ['bash', { command: 'ls .cache/*data*' }, 'no such file', true],
+    ['read', { path: 'app.txt' }, 'July'],
+  ]);
+  assert.match((await submit()).content[0].text, /stale/);
+});
+
+test('a rewritten tool call cannot inherit the lookup classification', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  f.enter();
+  for (const [command, rewritten] of [
+    ['ls .cache/*data*', 'node edit.cjs'],
+    ['ls x node edit.cjs', 'ls x\nnode edit.cjs'],
+  ]) {
+    const { event } = f.call('bash', { command });
+    f.emit('tool_result', {
+      ...event,
+      input: { command: rewritten },
+      isError: true,
+      content: [{ type: 'text', text: 'partial' }],
+    });
+  }
+  f.settle();
+  assert.equal(f.s.needsInspection, true);
+  assert.equal(f.s.pendingEffects.operations.length, 2);
+  assert.ok(f.s.pendingEffects.operations.every((op) => !op.inspection));
+});
+
+test('a fourth unclassified failure guards the action and defers to independent work, not its dependents', async (t) => {
+  const f = run(
+    t,
+    (s) => {
+      s.workflow.tasks.push(
+        { ...s.workflow.tasks[0], id: 'T2', dependsOn: ['T1'] },
+        { ...s.workflow.tasks[0], id: 'T3', outcome: 'Read independent notes' },
+      );
+    },
+    true,
+  );
+  await f.cmd('resume');
+  for (let n = 1; n <= 4; n++) {
+    assert.match(f.enter(), /CURRENT TASK T1/);
+    f.tool('bash', { command: `node effect${n}.cjs` }, 'partial', true);
+    f.settle();
+    assert.match(f.enter(), /READ-ONLY RECOVERY/);
+    f.settle('Effects unknown.');
+  }
+  assert.equal(f.s.phase, 'active');
+  assert.equal(f.s.workflow.tasks[0].state, 'blocked');
+  assert.match(f.enter(), /CURRENT TASK T3/);
+  assert.ok(f.call('bash', { command: 'node effect4.cjs' }).gate.block);
+  assert.ok(f.s.quarantine.previous.previous.previous);
+});
+
+test('overlapping work and repeated checks remain visible across working checkpoints, without transferring proof', async (t) => {
+  const f = run(t, null, true);
+  f.write('reference.md', lines.join('\n'));
+  f.write('case.cjs', 'case');
+  await f.cmd('resume');
+  f.enter();
+  batch(f, 1, [range(1, 60)]);
+  batch(f, 2, [['bash', { command: 'node case.cjs' }, 'PASS case']]);
+  const r = f.tool('read', { path: 'notes.txt' }, 'Helpful note');
+  await f.checkpoint('working', { evidence: [receiptId(r)], next: 'Finish the report.' });
+  f.settle();
+  const next = f.enter();
+  assert.doesNotMatch(next, /isolated test passed/);
+  batch(f, 3, [range(3, 60)]);
+  assert.ok(f.s.activity.overlap > 90);
+  batch(f, 4, [['bash', { command: 'node ./case.cjs' }, 'PASS case']]);
+  assert.equal(f.s.activity.checks, 0);
+  assert.match(advice(f, next), /repeated check/i);
+  f.write('case.cjs', 'new case');
+  batch(f, 5, [['bash', { command: 'node case.cjs' }, 'PASS case']]);
+  assert.equal(f.s.activity.checks, 1);
+});
+
+test('restart remembers a failed lookup, refused route and repeated test only as advice, never as proof or extra permission', async (t) => {
+  const f = run(t, null, true);
+  f.write('probe.cjs', 'first');
+  await f.cmd('resume');
+  f.enter();
+  const attempt = (n) => {
+    const probe = () => batch(f, n, [['bash', { command: 'ls .cache/*missingdata*' }, 'no matches', true]]);
+    const deny = () =>
+      batch(f, n + 1, [['write', { path: '../untouchable.txt', content: 'private data' }, '']]);
+    const check = () => batch(f, n + 2, [['bash', { command: 'node probe.cjs' }, 'PASS July']]);
+    return { probe, deny, check };
+  };
+  const first = attempt(1);
+  first.probe();
+  assert.ok(first.deny().gates[0].block);
+  const id = receiptId(first.check().toolResults[0]);
+  await f.checkpoint('working', { evidence: [id], next: 'Inspect actual output' });
+  f.settle();
+  const saved = f.s.workflow.tasks[0].recentMethods;
+  assert.equal(saved?.keys.length, 3);
+  assert.doesNotMatch(JSON.stringify(saved), /missingdata|probe|untouchable|private data/);
+  f.emit('session_shutdown');
+  f.launch();
+  await f.cmd('resume');
+  const prompt = f.enter();
+  assert.match((await f.checkpoint('verified', { evidence: [id] })).content[0].text, /stale/);
+  const second = attempt(4);
+  second.probe();
+  assert.match(advice(f, prompt), /repeated lookup/i);
+  assert.ok(second.deny().gates[0].block);
+  assert.match(advice(f, prompt), /already refused/i);
+  second.check();
+  assert.match(advice(f, prompt), /repeated check/i);
+  assert.equal(f.s.activity.checks, 0);
+  f.write('probe.cjs', 'second');
+  attempt(7).check();
+  assert.equal(f.s.activity.checks, 1);
+  const current = f.tool('read', { path: 'app.txt' }, 'July');
+  assert.match(
+    (await f.checkpoint('verified', { evidence: [receiptId(current)] })).content[0].text,
+    /submitted/,
+  );
+  f.settle();
+  assert.equal(f.s.workflow.stage, 'audit');
+});
+
+test('new ranges of a required file advance work across short dispatches; repeating the same range does not', async (t) => {
+  const f = run(t, null, true);
+  f.write('app.txt', lines.slice(0, 10).join('\n'));
+  await f.cmd('resume');
+  for (let i = 0; i < 7; i++) {
+    const p = f.enter();
+    if (i) assert.match(p, new RegExp(`offset=${i + 1} limit=${10 - i}`));
+    const r = f.tool('read', { path: 'app.txt', offset: i + 1, limit: 1 }, lines[i]);
+    await f.checkpoint('working', { evidence: [receiptId(r)], next: 'Inspect remaining output lines.' });
+    f.settle();
+    assert.equal(f.s.stalls, 0);
+  }
+  f.enter();
+  const r = f.tool('read', { path: 'app.txt', offset: 7, limit: 1 }, lines[6]);
+  await f.checkpoint('working', { evidence: [receiptId(r)], next: 'Inspect remaining output lines.' });
+  f.settle();
+  assert.equal(f.s.stalls, 1);
 });
 
 test('native: invalid claims correct in place, a valid proposal fences siblings, then stale evidence fails on settlement', async (t) => {

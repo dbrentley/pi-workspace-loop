@@ -25,32 +25,50 @@ export function offlineTask(s) {
   return t;
 }
 
+// Do not turn 'first check ... so there is no duplicate' or 'start ...
+// without ...' on a different task into a global imperative.
 const constraint =
-  /\b(?:never|must not|cannot|can't|do not|don't|without|prohibit\w*|forbid\w*|not allowed|no |requires? (?:permission|approval)|only (?:use|allow)|keep|preserve|avoid|remain)\b/i;
-const clauses = (v) =>
+  /^(?:(?:please|also|but|and)\s+)*(?:never|must not|cannot|can't|do not|don't|without|prohibit\w*|forbid\w*|not allowed|no |only (?:use|allow)|keep|preserve|avoid|remain)\b|\b(?:requires? (?:permission|approval)|is forbidden|is not allowed|must not)\b/i;
+// Repeated constraints take their LAST position. Set([...]) in chronological
+// order would turn a later revocation into a superseded earlier instruction.
+export const newest = (items) => [...new Set([...items].reverse())].reverse();
+const status =
+  /^(?:where are we|what(?:'s| is) (?:the )?(?:progress|status|left)|how (?:far|much|is)|why (?:is|are|has|did)|is (?:it|the|this)|are (?:we|you)|status\b|(?:what|where|when|how|why|who|which|did you|can you tell me)\b)/i;
+export const isQuestion = (note) => status.test(note) && /\?$/.test(note);
+export const legacyQuestion = (s, t) =>
+  t.operatorRevision &&
+  t.outcome === s.goalAmendments?.[t.operatorRevision - 1] &&
+  isQuestion(t.outcome) &&
+  /^Verify the requested change with actual evidence;/.test(t.acceptance);
+export const clauses = (v) =>
   String(v || '')
-    .split(/(?<=[.!?;])\s+|\n(?=\S)/)
+    .split(
+      /(?<=[.!?;])\s+|\n(?=\S)|\s+(?:but|and)\s+(?=(?:do not|never|keep|preserve|avoid)\b)|\s+and\s+(?=(?:read|run|create|write|implement|inspect|test)\b)/i,
+    )
     .map((x) => x.trim())
     .filter(Boolean);
+// Legacy goal strings include copied conversation. The original request,
+// earlier constraints and ordered operator revisions are the source of truth.
+export function instructions(s) {
+  if (s.effectiveClauses) return s.effectiveClauses;
+  const revisions = s.goalAmendments || [];
+  const notes = s.priorGoalNotes ?? (s.clarifications || []).filter((n) => !revisions.includes(n));
+  const context = notes.filter((n) => !isQuestion(n)).flatMap(clauses);
+  return newest([
+    ...clauses(s.originalGoal || s.goal),
+    ...context.filter((n) => !s.originalGoal || constraint.test(n)),
+    ...revisions.filter((n) => !isQuestion(n)).flatMap(clauses),
+  ]);
+}
 export function taskGoal(s, t) {
   const assigned = new Set(
     s.workflow.tasks
       .filter((v) => v !== t && v.operatorRevision)
       .flatMap((v) => [...clauses(v.outcome), ...clauses(s.goalAmendments?.[v.operatorRevision - 1])]),
   );
-  const current = s.effectiveClauses || [
-    s.originalGoal || s.goal,
-    ...(s.goalAmendments || []),
-    ...(s.clarifications || []),
-  ];
-  for (const note of (s.priorGoalNotes || []).flatMap(clauses)) assigned.add(note);
-  // Old snapshots embedded earlier chat and amendments verbatim in s.goal.
-  // Do not promote earlier conversation into new imperatives on each turn.
-  const base = current.flatMap(clauses).filter((x) => !assigned.has(x) || constraint.test(x));
-  const restrictions = [...(s.priorGoalNotes || []), ...(s.goalAmendments || []), ...(s.clarifications || [])]
-    .flatMap(clauses)
-    .filter((x) => constraint.test(x) && !s.effectiveClauses);
-  return [...new Set([...base, ...restrictions])].join(' ');
+  return instructions(s)
+    .filter((x) => !assigned.has(x) || constraint.test(x))
+    .join(' ');
 }
 
 // A named, operator-maintained progress record may also have been inspected

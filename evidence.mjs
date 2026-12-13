@@ -3,6 +3,19 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { hash, record } from './ledger.mjs';
 import { trackingSource } from './scope.mjs';
+import {
+  workload,
+  boundWorkload,
+  witness,
+  telemetry,
+  needsProgress,
+  progressTarget,
+  liveReading,
+  progressClaim,
+  unsupportedStatus,
+  boundProgress,
+  cited,
+} from './workload.mjs';
 import { localPath, executions, testRunner, invocation as scriptCall } from './execution.mjs';
 
 // Content versions, not mtimes. Hash only regular workspace files used as evidence.
@@ -26,6 +39,10 @@ export function version(file, cwd = process.cwd()) {
   }
 }
 export function current(r, cwd) {
+  if (r.patterns?.length) {
+    const batch = scriptCall('node --test ' + r.patterns.join(' '), cwd);
+    if (!batch?.runs.every((p) => r.runs?.includes(p) && r.versions?.[p])) return false;
+  }
   return Object.entries(r.versions || {}).every(([p, v]) => v && version(p, cwd) === v);
 }
 function versions(files, cwd) {
@@ -36,27 +53,46 @@ function versions(files, cwd) {
 const normalize = (v) => v.replace(/\r\n/g, '\n');
 // Ranges count only when all lines, in the right positions, match a single on-disk image.
 export function covers(reads, subject, cwd) {
+  return readCoverage(reads, subject, cwd).complete;
+}
+// The same comparison supplies both the acceptance decision and the next missing
+// range. A tool's requested limit and Pi's truncation notice aren't proof of lines.
+export function readCoverage(reads, subject, cwd) {
   const matching = reads.filter((r) => r.name === 'read' && r.subject === subject && current(r, cwd));
-  if (!matching.length) return false;
-  if (!version(subject, cwd)) return matching.some((r) => r.fullRead && !r.versions?.[subject]);
-  if (matching.some((r) => r.fullRead && r.image && r.versions?.[subject])) return true;
-  const file = path.resolve(cwd || '.', subject);
-  if (fs.statSync(file).size > 4 + 2 * matching.reduce((n, r) => n + Buffer.byteLength(r.body) + 1, 0))
-    return false;
+  const none = { complete: false, offset: 1, count: 0 };
+  if (!matching.length) return none;
+  if (!version(subject, cwd))
+    return matching.some((r) => r.fullRead && !r.versions?.[subject]) ? { complete: true } : none;
+  if (matching.some((r) => r.fullRead && r.image && r.versions?.[subject])) return { complete: true };
+  return rangeCoverage(matching, path.resolve(cwd || '.', subject));
+}
+// Shared by task outputs and exact source-key matches at intake and audit.
+// A later read of a different path cannot fill a gap in this document.
+export function rangeCoverage(matching, file) {
+  if (!matching.length) return { complete: false, count: 0 };
+  const size = fs.statSync(file).size;
+  if (size > 8388608 && size > 4 + 2 * matching.reduce((n, r) => n + Buffer.byteLength(r.body) + 1, 0))
+    return { complete: false };
   const bytes = normalize(fs.readFileSync(file, 'utf8'));
   if (matching.some((r) => r.fullRead && normalize(r.body).replace(/\n$/, '') === bytes.replace(/\n$/, '')))
-    return true;
+    return { complete: true };
   const lines = bytes.split('\n');
   if (lines.at(-1) === '') lines.pop();
   const covered = new Set();
   for (const r of matching) {
     let i = (r.offset || 1) - 1;
-    for (const line of normalize(r.body).split('\n')) {
+    for (const line of normalize(r.body).split('\n').slice(0, r.outputLines)) {
       if (lines[i] !== line) break;
       covered.add(i++);
     }
   }
-  return lines.length > 0 && covered.size === lines.length;
+  if (!lines.length) return { complete: false, count: 0 };
+  if (covered.size === lines.length) return { complete: true, count: lines.length };
+  let first = 0;
+  while (covered.has(first)) first++;
+  let end = first + 1;
+  while (end < lines.length && !covered.has(end)) end++;
+  return { complete: false, count: covered.size, offset: first + 1, limit: end - first };
 }
 export function invocationId(name, input, url = '', runs = []) {
   return hash(JSON.stringify([name, input, url, runs]));
@@ -72,17 +108,13 @@ export function receipt(name, result, input = {}, cwd = process.cwd(), meta = {}
   )
     return null;
   const shell = ['bash', 'powershell'].includes(name),
-    runs = shell ? (meta.runs ?? executions(input.command, cwd)) : [];
+    script = shell && (meta.script ?? scriptCall(input.command, cwd)),
+    runs = shell ? (meta.runs ?? script?.runs ?? executions(input.command, cwd)) : [];
   const subject = name === 'read' ? localPath(input.path, cwd) : null;
   const artifact = subject || (name === 'grep' ? localPath(input.path, cwd) : null);
   const executed = !!runs.length || (shell && testRunner(input.command));
-  const args = shell
-    ? (meta.arguments ??
-      scriptCall(input.command, cwd)
-        ?.args.slice(1)
-        .map((p) => localPath(p, cwd)) ??
-      [])
-    : [];
+  const patterns = script?.patterns;
+  const args = shell ? (meta.arguments ?? script?.args.slice(1).map((p) => localPath(p, cwd)) ?? []) : [];
   const captured = versions([artifact, ...runs, ...args, ...(meta.files || [])], cwd);
   const inputFiles = args.filter((p) => p && Object.hasOwn(captured, p));
   const image = !!(subject && captured[subject] && result.content?.some((x) => x.type === 'image' && x.data));
@@ -121,6 +153,13 @@ export function receipt(name, result, input = {}, cwd = process.cwd(), meta = {}
     artifact,
     fullRead,
     offset: input.offset ?? 1,
+    ...(patterns?.length ? { patterns } : {}),
+    ...(name === 'read' && (input.limit != null || result.details?.truncation?.outputLines != null)
+      ? {
+          outputLines: Math.min(input.limit ?? Infinity, result.details?.truncation?.outputLines ?? Infinity),
+        }
+      : {}),
+    ...(meta.isolated && executed ? { isolated: true } : {}),
     runs,
     kind,
     digest,
@@ -130,7 +169,8 @@ export function receipt(name, result, input = {}, cwd = process.cwd(), meta = {}
     ...(inputFiles.length ? { arguments: inputFiles } : {}),
     ...(meta.url ? { url: meta.url } : {}),
     ...(meta.page ? { page: meta.page, interacted: !!meta.interacted } : {}),
-    ...(meta.observed ? { observed: true } : {}),
+    ...(meta.filtered ? { filtered: meta.filtered } : {}),
+    ...(meta.observed ? { observed: true, telemetry: telemetry(body, input) } : {}),
   };
 }
 export function proofOf(r, note, criterion) {
@@ -143,6 +183,7 @@ export function proofOf(r, note, criterion) {
     ...(criterion ? { criterion } : {}),
     ...(r.invocation ? { invocation: r.invocation } : {}),
     ...(r.runs?.length ? { runs: r.runs } : {}),
+    ...(r.patterns?.length ? { patterns: r.patterns } : {}),
     ...(r.arguments?.length ? { arguments: r.arguments } : {}),
     ...(r.artifact || r.subject ? { path: r.artifact || r.subject } : {}),
     ...(r.url ? { url: r.url } : {}),
@@ -273,6 +314,54 @@ export function outputs(text, cwd) {
   }
   return out;
 }
+// Recognize an affirmative invocation, not a script mentioned as a source,
+// an optional example, or a string printed by another command.
+function requiredScripts(acceptance, cwd) {
+  const runs = [];
+  for (const clause of String(acceptance).split(/[;\n]|(?<=[.!?])\s+/)) {
+    if (
+      /\b(?:not|never|avoid|unless|if|without|don't|either|or|optional(?:ly)?|example|e\.g)\b/i.test(clause)
+    )
+      continue;
+    const match = clause
+      .trim()
+      .match(
+        /^(?:(?:must |please )?(run|execute)\s+)?`?((?:node|python3?|ruby|php|bash|sh|bun|deno run)\s+[\w./-]+\.[\w-]+)`?(?=\s|[,.:!]|$)(.*)$/i,
+      );
+    if (
+      !match ||
+      (!match[1] &&
+        !/^\s+(?:must |should )?(?:prints?|reports?|outputs?|passes|pass|succeeds?|exits?)\b/i.test(match[3]))
+    )
+      continue;
+    const script = scriptCall(match[2], cwd);
+    if (script) runs.push({ kind: 'run', path: script.runs[0] });
+  }
+  return runs;
+}
+// Only a task-local update to a maintained progress record alongside a
+// behavior check can use a passage. Explicit outputs, inputs and briefs win.
+function trackerUpdates(s, t, cwd, list, required) {
+  const pinned = new Set(
+    [
+      ...required,
+      ...outputs(t.outcome + '\n' + t.requirement, cwd),
+      ...(t.criteria || []),
+      ...(s.requirements || []),
+    ].map((c) => c.path),
+  );
+  for (const p of t.inputs || []) pinned.add(localPath(p, cwd));
+  const trackers = new Set(
+    (s.workflow.sources || []).filter((x) => trackingSource(s, x)).map((x) => localPath(x.key, cwd)),
+  );
+  for (const c of list) if (c.contains) pinned.add(c.path);
+  for (const match of t.acceptance.matchAll(/\bupdate\s+(?:the\s+)?[`"']?([\w./-]+\.(?:md|rst|adoc))\b/gi)) {
+    const p = localPath(match[1], cwd);
+    if (!p || !trackers.has(p) || pinned.has(p)) continue;
+    for (const c of list)
+      if (c.kind === 'file' && c.path === p) Object.assign(c, { kind: 'documentation', passage: true });
+  }
+}
 export function criteriaFor(s, t, cwd) {
   const f = s.workflow,
     taskText = [t.outcome, t.requirement, t.acceptance].join('\n');
@@ -281,6 +370,7 @@ export function criteriaFor(s, t, cwd) {
   const required = [...outputs(s.goal, cwd), ...(f.outputs || [])];
   const list = [
     ...direct,
+    ...requiredScripts(t.acceptance, cwd),
     ...required.filter((x) => single || taskText.toLowerCase().includes(x.path.toLowerCase())),
     ...(t.criteria || []),
   ];
@@ -293,17 +383,31 @@ export function criteriaFor(s, t, cwd) {
     !/(?:subjective|playtest|unverified|not verified|feedback)/i.test(t.acceptance)
   )
     list.push({ kind: 'subjective' });
+  // Recording a baseline *for* a later comparison does not perform that
+  // comparison. Keep any separate positive clause, typed check or goal.
+  const interfaceText = text.replace(
+    /(\b(?:record(?:ed)?|captur(?:e|ed)|sav(?:e|ed)|log(?:ged)?|report(?:ed)?)\b[^.;\n]{0,60}?)\b(?:for|as input to) (?:the |a )?(?:(?:later|next|subsequent|downstream) )?browser(?: read[- ]?back)? (?:comparison|validation|check|test)\b/gi,
+    '$1',
+  );
   if (
-    /\b(?:browser|in chrome|in firefox|in safari)\b/i.test(text) &&
-    !/(?:browser[- ]free|without (?:a )?browser|no browser)/i.test(text)
+    interfaceText
+      .split(/[;\n]|(?<=[.!?])\s+/)
+      .some(
+        (clause) =>
+          /\b(?:browser|in chrome|in firefox|in safari|cdp session|file:\/\/ session)\b/i.test(clause) &&
+          !/(?:browser[- ]free|without (?:a )?browser|no browser)/i.test(clause),
+      )
   )
     list.push({ kind: 'browser' });
   if (
-    /\b(?:clean console|no console errors|zero console errors|console (?:is )?(?:clean|empty))\b/i.test(text)
+    /\b(?:clean console|(?:no|zero) console (?:errors|messages)|without console errors|console (?:is )?(?:clean|empty))\b/i.test(
+      text,
+    )
   )
     list.push({ kind: 'console' });
-  if (/\b(?:xp|experience points?)\b.{0,40}\b(?:increas\w*|gain\w*|grow\w*|progress\w*)\b/i.test(text))
-    list.push({ kind: 'increase' });
+  const running = workload(s, t);
+  if (running) list.push(running);
+  if (needsProgress(s, t)) list.push({ kind: 'increase' });
   if (
     /\b(?:reopen\w*|persist\w*|survives? (?:a )?reload|tests? (?:must )?pass|assertions? pass|runs? successfully|exits? (?:with )?(?:code )?0|regression suite)\b/i.test(
       t.acceptance,
@@ -315,7 +419,8 @@ export function criteriaFor(s, t, cwd) {
     list.push({ kind: 'execution' });
   // A supporting record is not an input to a program. A named deliverable
   // (e.g. "Update GUIDE.md") still has the stricter full-file criterion.
-  if (list.some((c) => c.kind === 'execution')) {
+  if (list.some((c) => c.kind === 'execution' || c.kind === 'run')) {
+    trackerUpdates(s, t, cwd, list, required);
     for (const match of t.acceptance.matchAll(
       /\b(?:record|document|report|named|noted|listed|logged)\b[^;\n.!?]{0,140}\b(?:in|to)\s+[`"']?([\w./-]+\.(?:md|rst|adoc))\b/gi,
     )) {
@@ -325,17 +430,97 @@ export function criteriaFor(s, t, cwd) {
   }
   return [...new Map(list.map((x) => [JSON.stringify(x), x])).values()];
 }
+function trackerPassage(r, task, cwd) {
+  // Match an observed passage, not a filename, a generic log heading, or
+  // Pi's 'more lines' footer. The complete source remains due at audit.
+  const text = normalize(fs.readFileSync(path.resolve(cwd || '.', r.subject), 'utf8')).split('\n');
+  const terms = new Set(
+    words(task).filter(
+      (x) =>
+        ![
+          'record',
+          'update',
+          'coverage',
+          'progress',
+          'status',
+          'log',
+          'guide',
+          'run',
+          'offline',
+          'operator',
+        ].includes(x),
+    ),
+  );
+  let i = (r.offset || 1) - 1;
+  for (const line of normalize(r.body).split('\n').slice(0, r.outputLines)) {
+    if (line !== text[i++]) break;
+    if (!/^\s*#/.test(line) && words(line).some((x) => terms.has(x))) return true;
+  }
+  return false;
+}
+const interactionRequired = (task) =>
+  /\b(?:interact\w*|click\w*|play\w*|handoff|toggle\w*|auto run|keyboard|pointer)\b/i.test(task);
+function consoleClear(r, task) {
+  // A filtered page, an empty array printed within a log message, or a
+  // different tab cannot establish that the observed run was silent.
+  const messages = /\b(?:no|zero) console messages|console (?:is )?empty\b/i.test(task);
+  if (r.filtered && (messages || r.filtered !== 'errors')) return false;
+  if (/\bmsgid\s*=|\[(?:error|warn|log|info)\]/i.test(r.body)) return false;
+  return (
+    /\bno (?:console )?messages\b|\b0 (?:console )?messages\b|^\s*\[\s*\]\s*$/i.test(r.body) ||
+    (!messages && /\b0 (?:console )?errors\b/i.test(r.body))
+  );
+}
+// One reading per receipt, in observation order. Never manufacture a delta
+// by comparing different characters, pages or two numbers in one response.
+function increasePair(hits, seen, activation, target) {
+  const readings = new Map();
+  for (const r of seen) {
+    if (!(['browser', 'execution'].includes(r.kind) || r.observed)) continue;
+    if (target && !liveReading(r, target === 'character')) continue;
+    const key = r.page ? 'page:' + r.page : r.invocation;
+    if (!key || (activation && (key !== activation.invocation || !witness(activation, [r], [r])))) continue;
+    const values = [...r.body.matchAll(/\b(?:xp|experience points?)\b["' :=]+(\d[\d,]*)/gi)];
+    if (values.length !== 1) continue;
+    const n = Number(values[0][1].replaceAll(',', ''));
+    if (!Number.isSafeInteger(n)) continue;
+    if (!r.page && r.observed && (!r.telemetry || r.telemetry.data.xp !== n)) continue;
+    const subject = r.telemetry ? key + ':' + r.telemetry.owner : key;
+    if (!readings.has(subject)) {
+      if (!cited(hits, r)) continue;
+      readings.set(subject, []);
+    }
+    readings.get(subject).push({ n, r });
+  }
+  for (const values of readings.values()) {
+    const { r } = values[0];
+    if (values.at(-1).n > values[0].n && cited(hits, values.at(-1).r))
+      return {
+        kind: 'increase',
+        ...(target ? { target } : {}),
+        receipts: [r.digest, values.at(-1).r.digest],
+        ...(!r.page && r.telemetry ? { invocation: r.invocation, owner: r.telemetry.owner } : {}),
+      };
+  }
+}
 function requireCriterion(c, hits, all, cwd, task) {
   const fail = (msg) => {
-    throw Error(`${task}: ${msg}`);
+    throw Error(`${task.match(/^T\d+\b/)?.[0] || task}: ${msg}`);
   };
   const matches = hits.filter(
     (v) => !c.path || v.subject === c.path || v.runs?.includes(c.path) || v.versions?.[c.path],
   );
   switch (c.kind) {
     case 'file': {
-      if (!matches.some((v) => v.subject === c.path) || !covers(all, c.path, cwd) || !version(c.path, cwd))
-        fail('Read and cite the complete current deliverable ' + c.path + '.');
+      const gap = readCoverage(all, c.path, cwd);
+      if (!matches.some((v) => v.subject === c.path) || !gap.complete || !version(c.path, cwd)) {
+        const help = gap.complete
+          ? ' Cite its current read ID.'
+          : gap.limit
+            ? ` Missing: read offset=${gap.offset} limit=${gap.limit}; keep prior current ranges.`
+            : '';
+        fail('Read and cite the complete current deliverable ' + c.path + '.' + help);
+      }
       if (
         c.contains &&
         !all.some((v) => v.subject === c.path && !v.image && v.body.includes(c.contains) && current(v, cwd))
@@ -344,8 +529,19 @@ function requireCriterion(c, hits, all, cwd, task) {
       break;
     }
     case 'documentation':
-      if (!matches.some((v) => v.name === 'read' && v.subject === c.path && v.versions?.[c.path]))
-        fail('Cite the recorded evidence in ' + c.path + '.');
+      if (c.passage && matches.some((v) => v.arguments?.includes(c.path)))
+        return requireCriterion({ kind: 'file', path: c.path }, hits, all, cwd, task);
+      if (
+        !matches.some(
+          (v) =>
+            v.name === 'read' &&
+            v.subject === c.path &&
+            v.versions?.[c.path] &&
+            current(v, cwd) &&
+            (!c.passage || trackerPassage(v, task, cwd)),
+        )
+      )
+        fail('Cite the recorded evidence in ' + c.path + '. Read the relevant passage, not just a heading.');
       break;
     case 'run':
       if (!matches.some((v) => v.runs?.includes(c.path) && v.versions?.[c.path]))
@@ -359,12 +555,7 @@ function requireCriterion(c, hits, all, cwd, task) {
       break;
     case 'browser':
       if (
-        !matches.some(
-          (v) =>
-            v.kind === 'browser' &&
-            v.page &&
-            (!/\b(?:interact\w*|click\w*|play\w*|handoff|toggle\w*)\b/i.test(task) || v.interacted),
-        )
+        !matches.some((v) => v.kind === 'browser' && v.page && (!interactionRequired(task) || v.interacted))
       )
         fail('Inspect the browser result after the required interaction.');
       break;
@@ -374,27 +565,21 @@ function requireCriterion(c, hits, all, cwd, task) {
           (v) =>
             v.kind === 'console' &&
             v.page &&
-            hits.some((x) => x.kind === 'browser' && x.page === v.page) &&
-            /no (?:console )?messages|\b0 (?:console )?(?:messages|errors)|\[\s*\]/i.test(v.body),
+            hits.some(
+              (x) =>
+                x.kind === 'browser' && x.page === v.page && (!interactionRequired(task) || x.interacted),
+            ) &&
+            consoleClear(v, task),
         )
       )
         fail('Inspect console messages on the tested page; a screenshot is insufficient.');
       break;
-    case 'increase': {
-      // Use observation order, not report order; never compare two unrelated pages.
-      const readings = new Map();
-      for (const r of all) {
-        if (!matches.includes(r) || !(['browser', 'execution'].includes(r.kind) || r.observed)) continue;
-        const key = r.page ? 'page:' + r.page : r.invocation;
-        if (!key) continue;
-        if (!readings.has(key)) readings.set(key, []);
-        for (const m of r.body.matchAll(/\b(?:xp|experience points?)\b["' :=]+([\d,]+)/gi))
-          readings.get(key).push(Number(m[1].replaceAll(',', '')));
-      }
-      if (![...readings.values()].some((values) => values.length > 1 && values.at(-1) > values[0]))
-        fail('Cite before and after XP measurements showing an actual increase.');
+    case 'running':
+      if (!witness(c, hits, all))
+        fail(
+          'Use a fresh read-only observation identifying the requested workload as running. Host or CODE status alone is insufficient. Do not start a duplicate.',
+        );
       break;
-    }
     case 'source':
       if (!matches.some((v) => v.url && (!c.url || c.url === v.url)))
         fail('Cite an inspected source with its URL.');
@@ -422,8 +607,6 @@ function bindCriteria(criteria, hits) {
           return r.kind === 'execution' || (r.kind === 'browser' && r.interacted);
         case 'source':
           return r.url && (!c.url || c.url === r.url);
-        case 'increase':
-          return ['execution', 'browser'].includes(r.kind) || r.observed;
         default:
           return r.kind === c.kind;
       }
@@ -434,7 +617,7 @@ function bindCriteria(criteria, hits) {
 export function verifyLegacy(s, hits, seen, cwd) {
   for (const c of outputs(s.goal, cwd)) requireCriterion(c, hits, seen, cwd, 'Final audit');
 }
-export function verifyTask(s, t, hits, seen, cwd) {
+export function verifyTask(s, t, hits, seen, cwd, summary = '') {
   const criteria = criteriaFor(s, t, cwd);
   const scope = [
     t.outcome,
@@ -442,7 +625,18 @@ export function verifyTask(s, t, hits, seen, cwd) {
     t.acceptance,
     ...(s.workflow.tasks.length === 1 ? [s.goal] : []),
   ].join(' ');
-  for (const c of criteria) requireCriterion(c, hits, seen, cwd, t.id + ' ' + t.acceptance);
+  const activation = criteria.find((c) => c.kind === 'running');
+  const active = activation && witness(activation, hits, seen);
+  if (activation && !active) requireCriterion(activation, hits, seen, cwd, t.id);
+  if (
+    activation &&
+    /\b(?:cannot|can['’]t|does(?:n['’]t| not)|unable to|did not|could not) (?:identify|confirm|verify|establish) (?:the |an? )?(?:script|worker|job|service|runner|active|running)\b|\b(?:identity|workload|script|runner) (?:is )?(?:unknown|unconfirmed|unverified|not running)\b/i.test(
+      summary,
+    )
+  )
+    throw Error(`${t.id}: Report the identified running workload, or submit working with the actual gap.`);
+  const ordinary = criteria.filter((c) => !['running', 'increase'].includes(c.kind));
+  for (const c of ordinary) requireCriterion(c, hits, seen, cwd, t.id + ' ' + t.acceptance);
   if (
     criteria.some((c) => c.kind === 'execution') &&
     !hits.some(
@@ -461,7 +655,16 @@ export function verifyTask(s, t, hits, seen, cwd) {
     throw Error(
       'Link the successful behavior check to the task: identify the tested runtime, test script, or measured result.',
     );
-  let bound = bindCriteria(criteria, hits);
+  let bound = bindCriteria(ordinary, hits);
+  if (activation) bound.push({ ...activation, ...active });
+  if (criteria.some((c) => c.kind === 'increase') || (activation && progressClaim(summary))) {
+    const pair = increasePair(hits, seen, activation && { ...activation, ...active }, progressTarget(s, t));
+    if (!pair)
+      throw Error(
+        `${t.id}: Cite before and after XP measurements showing an actual increase on the same subject.`,
+      );
+    bound.push(pair);
+  }
   if (!criteria.length) {
     const supported = hits.filter(
       (v) =>
@@ -473,7 +676,7 @@ export function verifyTask(s, t, hits, seen, cwd) {
             ))) ||
         v.url ||
         v.page ||
-        v.observed ||
+        (v.observed && (!t.operatorRevision || relevant(t.outcome, v))) ||
         (v.name === 'read' &&
           v.subject &&
           covers(seen, v.subject, cwd) &&
@@ -512,6 +715,22 @@ export function verifyAudit(s, hits, seen, cwd, checks = []) {
   for (const t of f.tasks) {
     if (!t.verifiedCriteria?.length || t.proof.some((p) => !current(p, cwd) || (!p.versions && !p.url)))
       throw Error('Outdated or unbound evidence for ' + t.id);
+    const required = workload(s, t);
+    const binding = required && boundWorkload(t, required);
+    if (unsupportedStatus(s, t))
+      throw Error(`Recheck ${t.id}: historical status did not establish the requested outcome.`);
+    if (binding) requireCriterion(binding, hits, seen, cwd, t.id);
+    const pair = boundProgress(t);
+    if (
+      pair?.invocation &&
+      !increasePair(
+        hits.filter((r) => r.invocation === pair.invocation && r.telemetry?.owner === pair.owner),
+        seen,
+        binding,
+        pair.target,
+      )
+    )
+      throw Error(`Recheck ${t.id}: cite fresh before and after XP measurements for the same target.`);
     for (const c of t.verifiedCriteria) {
       if (c.receipts && (!c.receipts.length || c.receipts.some((id) => !t.proof.some((p) => p.id === id))))
         throw Error('Missing criterion receipt for ' + t.id);
@@ -531,7 +750,7 @@ export function verifyAudit(s, hits, seen, cwd, checks = []) {
           `Recheck ${t.id} in changed ${p.path}: cite its current passage and name ${t.id} in note, or reopen the task if missing.`,
         );
     }
-    const behavioral = t.verifiedCriteria.some((c) => c.kind === 'execution');
+    const behavioral = t.verifiedCriteria.some((c) => ['execution', 'run'].includes(c.kind));
     const sourceFiles = new Set(f.sources.map((x) => localPath(x.key, cwd)).filter(Boolean));
     const linked = t.proof.some(
       (p) =>
@@ -547,7 +766,10 @@ export function verifyAudit(s, hits, seen, cwd, checks = []) {
               p.versions?.[r.subject] &&
               (!behavioral || !sourceFiles.has(r.subject)) &&
               covers(seen, r.subject, cwd)) ||
-            (p.invocation && r.invocation === p.invocation && r.kind === 'execution'),
+            (p.invocation &&
+              r.invocation === p.invocation &&
+              (r.kind === 'execution' ||
+                (!behavioral && [binding?.invocation, pair?.invocation].includes(r.invocation)))),
         ),
     );
     if (!linked)
@@ -659,7 +881,7 @@ function restoreContract(s, t, cwd) {
   // Do not infer browser interaction, literal content or measurement order.
   if (
     !criteria.some((c) => c.kind === 'execution') ||
-    criteria.some((c) => !['execution', 'documentation', 'run'].includes(c.kind) || c.contains)
+    criteria.some((c) => !['execution', 'documentation', 'run'].includes(c.kind) || c.contains || c.passage)
   )
     return false;
   const observed = t.proof
@@ -693,7 +915,18 @@ function migrateProofs(s, cwd) {
     .filter(Boolean);
   for (const t of f.tasks) {
     if (t.state !== 'verified') continue;
-    if (t.verifiedCriteria?.length && t.proof?.length && t.proof.every((p) => p.versions)) {
+    const missingRun = requiredScripts(t.acceptance, cwd).some(
+      (c) =>
+        !t.proof?.some((p) => p.kind === 'execution' && p.runs?.includes(c.path) && p.versions?.[c.path]),
+    );
+    const weak = unsupportedStatus(s, t);
+    if (
+      !weak &&
+      !missingRun &&
+      t.verifiedCriteria?.length &&
+      t.proof?.length &&
+      t.proof.every((p) => p.versions)
+    ) {
       if (
         t.verifiedCriteria.some((c) => !c.receipts) ||
         t.proof.some((p) => trackers.includes(p.path) && !p.citation)
@@ -701,14 +934,19 @@ function migrateProofs(s, cwd) {
         classifyCitations(s, t, cwd, { legacy: true });
       continue;
     }
-    if (restoreContract(s, t, cwd)) {
+    if (!weak && !missingRun && restoreContract(s, t, cwd)) {
       classifyCitations(s, t, cwd, { legacy: true });
       restored.push(t.id);
       continue;
     }
     // A missing identity is not a proven regression. Do not cascade a rebuild
     // through dependents. Gate them until their prerequisite is verified.
-    t.previous = { summary: t.summary, proof: t.proof || [] };
+    t.previous = { summary: t.summary, proof: t.proof || [], verifiedCriteria: t.verifiedCriteria };
+    if (weak) {
+      t.previousAttempt = { iteration: s.i, finding: t.lastFinding, remaining: t.remaining };
+      delete t.remaining;
+      delete t.lastFinding;
+    }
     const missing = t.proof?.some((p) => p.path && !version(p.path, cwd));
     t.state = missing ? 'todo' : 'recheck';
     t.recheck = true;

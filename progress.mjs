@@ -1,10 +1,15 @@
-// Dispatch-local investigation memory. Never consult this for permission,
+// Investigation memory. Never consult this for permission,
 // replay, coverage of a requirement, or the acceptance of a checkpoint.
 import { hash, record } from './ledger.mjs';
 import { localPath, invocation, testRunner } from './execution.mjs';
 import { version } from './evidence.mjs';
 
-export function watchWork(s, turn) {
+// Consecutive dispatches on the same task share bounded digests, not tool
+// results. No older receipt, pressure fence or permission crosses this path.
+export function watchWork(s, turn, previous) {
+  const prior =
+    turn.task && previous?.task === turn.task && previous.version === turn.version ? previous : null;
+  const saved = turn.task && s.workflow?.tasks.find((t) => t.id === turn.task)?.recentMethods;
   const stats = {
     iteration: s.i,
     task: turn.task,
@@ -16,14 +21,18 @@ export function watchWork(s, turn) {
     checks: 0,
     timeouts: 0,
     tokens: 0,
-    pressure: 0,
+    // Carry at most one batch of debt; a cheap initial read to regain
+    // orientation should not immediately put a new work order into focus.
+    pressure: prior && !turn.inspectFirst && !s.reportRepair ? Math.min(2, prior.stats.pressure) : 0,
     mode: 'work',
   };
   s.activity = stats;
   turn.watch = {
     stats,
-    lines: new Set(),
-    milestones: new Set(),
+    task: turn.task,
+    version: turn.version,
+    lines: prior?.lines || new Set(),
+    milestones: prior?.milestones || new Set(saved?.revision === turn.version ? saved?.keys : []),
     paths: new Map(),
     recent: [],
     total: 0,
@@ -86,9 +95,20 @@ function observeRead(w, e, file) {
     if (w.paths.size > 8) w.paths.delete(w.paths.keys().next().value);
   }
 }
-function advance(w, kind, key) {
-  if (w.milestones.has(key)) return;
+// Advisory only. Persist neither the operation nor its output, and never
+// suppress a permitted call: even a repeated measurement can be necessary.
+export function repeatedMethod(turn, kind, identity) {
+  const w = turn.watch;
+  const key = kind === 'changes' ? identity : hash(`${kind}\0${identity}`).slice(0, 24);
+  const repeat = w.milestones.delete(key);
+  if (w.milestones.size >= 2048) w.milestones.delete(w.milestones.values().next().value);
   w.milestones.add(key);
+  if (repeat && kind !== 'changes') w.batch[kind] = true;
+  return repeat;
+}
+function advance(turn, kind, key) {
+  const w = turn.watch;
+  if (repeatedMethod(turn, kind === 'checks' ? 'repeatCheck' : kind, key)) return;
   w.stats[kind]++;
   w.batch.advanced = true;
 }
@@ -107,6 +127,8 @@ export function observeResult(s, turn, e, cwd, originalCommand, browser) {
       w.timeout = true;
       record(s, 'check-timeout', { task: turn.task, count: w.stats.timeouts });
     }
+    if (originalCommand && s.pendingEffects?.operations?.at(-1)?.launcherMissing)
+      w.batch.launcherMissing = true;
     if (name === 'edit' && file && s.pendingEffects?.files?.findLast((op) => op.path === file)?.mismatch)
       w.staleEdit = file;
     return;
@@ -136,7 +158,9 @@ export function observeResult(s, turn, e, cwd, originalCommand, browser) {
     const before = s.pendingEffects?.files?.findLast((op) => op.path === file)?.before;
     const after = version(file, cwd);
     if (before && before !== 'unknown' && after && before !== after) {
-      advance(w, 'changes', `file:${file}:${after}`);
+      advance(turn, 'changes', `file:${file}:${after}`);
+      if (w.batch.advanced)
+        for (const key of w.milestones) if (!key.startsWith('file:')) w.milestones.delete(key);
       if (w.staleEdit === file) delete w.staleEdit;
     }
     return;
@@ -147,9 +171,9 @@ export function observeResult(s, turn, e, cwd, originalCommand, browser) {
     if (runs?.length) {
       for (const p of runs) {
         const v = version(p, cwd);
-        if (v) advance(w, 'checks', `run:${p}:${v}`);
+        if (v) advance(turn, 'checks', `run:${p}:${v}`);
       }
-    } else if (testRunner(cmd)) advance(w, 'checks', `runner:${cmd.split(/\s+/).slice(0, 2).join(' ')}`);
+    } else if (testRunner(cmd)) advance(turn, 'checks', `runner:${cmd.split(/\s+/).slice(0, 2).join(' ')}`);
     if (w.batch.advanced) delete w.timeout;
   }
 }
@@ -196,8 +220,31 @@ export function focusText(turn) {
 }
 export function guidance(s, turn) {
   if (!turn || turn.proposal || turn.version !== (s.goalVersion || 0)) return;
-  const { stats, timeout, staleEdit } = turn.watch;
+  const { stats, timeout, staleEdit, batch } = turn.watch;
   const hints = [];
+  if (batch.launcherMissing)
+    hints.push(
+      'The isolated check cannot see the browser launcher. Do not repeat it or alter isolation. For a required UI check, use the scoped Chrome new_page route; otherwise target the current non-UI check.',
+    );
+  if (batch.repeatLookup)
+    hints.push(
+      'Repeated lookup failed. Check the earlier test inputs or use a targeted built-in find. A failed lookup is not an unmet requirement by itself.',
+    );
+  if (batch.repeatDenial)
+    hints.push(
+      'This method was already refused. Follow the permitted alternative or submit current evidence. Do not wait for a restriction to disappear.',
+    );
+  if (batch.repeatCheck && !batch.advanced && turn.task && !turn.inspectFirst && !turn.investigating) {
+    const current = turn.seen
+      .filter((r) => r.kind === 'execution')
+      .slice(-3)
+      .map((r) => r.digest);
+    hints.push(
+      'Repeated check on unchanged script bytes. Do not rerun it to fix a report. ' +
+        (current.length ? 'Execution IDs: ' + current.join(', ') + '. ' : '') +
+        'Address only the remaining condition or submit the measured result.',
+    );
+  }
   if (timeout)
     hints.push(
       'A check timed out. No pass or known cleanup. Use a fresh, smaller check with a bounded wait; for browser work prefer a fresh local page and inspect the first failing step. Do not replay uncertain actions.',

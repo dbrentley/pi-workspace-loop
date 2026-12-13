@@ -19,13 +19,28 @@ import {
   unresolved,
 } from './verification.mjs';
 import { browser, webMode, recordPage } from './web.mjs';
-import { boardStatus, scheduleTask, selectTask, markSource, refreshSources } from './workflow.mjs';
+import {
+  boardStatus,
+  scheduleTask,
+  selectTask,
+  markSource,
+  refreshSources,
+  deferExhausted,
+} from './workflow.mjs';
 import { browserCall, trackLocalPage } from './local-checks.mjs';
 import { projectLoopContext, contextBudget } from './context.mjs';
 import { offlineTask } from './scope.mjs';
 import { steerKind } from './steering.mjs';
 import { resultsText, taskCard, nextLabel, goalCard, usageLine, activityLine } from './results.mjs';
-import { watchWork, startBatch, response, observeResult, finishBatch, guidance } from './progress.mjs';
+import {
+  watchWork,
+  startBatch,
+  response,
+  observeResult,
+  finishBatch,
+  guidance,
+  repeatedMethod,
+} from './progress.mjs';
 import {
   failureOf,
   operationGuard,
@@ -38,7 +53,7 @@ import { begin, checkpointView, continueRun, revise } from './commands.mjs';
 import { iterationPrompt } from './prompts.mjs';
 import { policy } from './policy.mjs';
 import { settleTurn } from './settlement.mjs';
-import { refreshEvidence } from './evidence.mjs';
+import { refreshEvidence, version, invocationId } from './evidence.mjs';
 import { invocation } from './execution.mjs';
 import { record } from './ledger.mjs';
 import { checkpointName, checkpointTool } from './checkpoint.mjs';
@@ -51,11 +66,11 @@ import {
   handoffReceipts,
   retained,
   repeatedRead,
+  reusable,
 } from './supervisor.mjs';
-import { fileURLToPath } from 'node:url';
 export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
-const controllerVersion = '3.0.1';
+const controllerVersion = '3.0.2';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -69,7 +84,7 @@ export function registerLoop(pi, openStore = store) {
     unsaved = false,
     draining = false,
     epoch = 0;
-  let turn, cache, diagnostic;
+  let turn, cache, diagnostic, priorWork;
   const pages = new Map(),
     localPages = new Map(),
     interactions = new Set();
@@ -137,6 +152,8 @@ export function registerLoop(pi, openStore = store) {
     turn = null;
     cache = undefined;
     diagnostic = undefined;
+    priorWork = undefined;
+    localPages.clear();
     reporting(false);
   }
   function interrupt() {
@@ -194,7 +211,10 @@ export function registerLoop(pi, openStore = store) {
     try {
       refreshSources(s, ctx.cwd);
       refreshEvidence(s, ctx.cwd);
-      if (s.needsInspection && s.pendingEffects?.opaque && !webMode(s)) prepareRecovery(s, ctx, diagnostic);
+      if (s.needsInspection && s.pendingEffects?.opaque && !webMode(s)) {
+        prepareRecovery(s, ctx, diagnostic);
+        deferExhausted(s);
+      }
       diagnostic = undefined;
       if (s.phase !== 'active') return finishDispatch();
       const inspectFirst = !!s.needsInspection || unresolved(s);
@@ -230,7 +250,7 @@ export function registerLoop(pi, openStore = store) {
         failure: null,
       };
       cache = undefined;
-      watchWork(s, turn);
+      watchWork(s, turn, priorWork);
       s.inFlight = true;
       record(s, 'dispatch', {
         stage: s.design?.stage || s.workflow?.stage,
@@ -301,6 +321,7 @@ export function registerLoop(pi, openStore = store) {
     }
     try {
       s = revise(s, note, ctx.cwd);
+      localPages.clear();
       cache = undefined;
       diagnostic = undefined;
       if (!persist()) return { action: 'handled' };
@@ -326,7 +347,9 @@ export function registerLoop(pi, openStore = store) {
   });
   pi.on('context', (e) => {
     const hint = inRun && guidance(s, turn);
-    const work = turn?.offline || (turn?.task && !webMode(s) && !turn.investigating);
+    // After steering, intake and audit must not re-import superseded chat either.
+    const work =
+      turn?.offline || (turn && (turn.task || s.goalVersion) && !webMode(s) && !turn.investigating);
     const budget = contextBudget(ctx, s);
     const projection = projectLoopContext(
       e.messages,
@@ -368,6 +391,7 @@ export function registerLoop(pi, openStore = store) {
       turn.batchCalls = 0;
       turn.batchMayMutate = false;
       delete turn.checkpointCall;
+      delete turn.lookup;
     }
   });
   pi.on('tool_call', (e) => {
@@ -395,8 +419,10 @@ export function registerLoop(pi, openStore = store) {
     if (decision.reason) {
       if (decision.pause) end('paused', decision.reason, true);
       else if (!turn.investigating) {
-        if (denyRoute(turn, decision.detour || 'unproductive', e))
-          return { block: true, terminate: true, reason: decision.reason };
+        const cut = denyRoute(turn, decision.detour || 'unproductive', e);
+        if (turn.task && !turn.inspectFirst && !s.reportRepair)
+          repeatedMethod(turn, 'repeatDenial', turn.route.last);
+        if (cut) return { block: true, terminate: true, reason: decision.reason };
       }
       return { block: true, reason: decision.reason };
     }
@@ -416,11 +442,21 @@ export function registerLoop(pi, openStore = store) {
     turn.possiblyChanged = true;
     turn.missing.clear();
     const guard = { ...operationGuard(e, ctx.cwd), task: turn.task };
+    if (
+      guard.inspection &&
+      e.toolName === 'bash' &&
+      e.toolCallId &&
+      !e.parentToolCallId &&
+      turn.batchCalls === 1 &&
+      turn.batchSize <= 1
+    ) {
+      turn.lookup = { id: e.toolCallId, command: e.input.command, before: turn.seen };
+    }
     if (decision.wrapper) {
       turn.wrappers.set(e.toolCallId, {
         cmd: e.input.command,
         wrapped: decision.wrapper,
-        runs: decision.call.runs,
+        script: decision.call,
         before: turn.seen,
       });
       e.input.command = decision.wrapper;
@@ -473,13 +509,14 @@ export function registerLoop(pi, openStore = store) {
     const { toolName: name, input } = e,
       local = browserCall(e);
     if (name === checkpointName) return;
-    if (local) {
+    if (local && turn.version === (s.goalVersion || 0)) {
       if (['close_page', 'navigate_page'].includes(local.op)) {
         localPages.delete(local.args.pageId);
         pages.delete(local.args.pageId);
         interactions.delete(local.args.pageId);
       }
-      trackLocalPage(local, e, localPages, ctx.cwd);
+      const opened = trackLocalPage(local, e, localPages, ctx.cwd);
+      if (opened != null) interactions.delete(opened);
       if (!e.isError && ['click', 'press_key', 'fill', 'drag'].includes(local.op))
         interactions.add(local.args.pageId);
     }
@@ -511,6 +548,19 @@ export function registerLoop(pi, openStore = store) {
     }
     // Observe even mixed batches and failures, before any receipt-only early return.
     const recorded = opaqueResult(s, e, confined);
+    if (
+      recorded &&
+      turn.lookup &&
+      turn.lookup.id === e.toolCallId &&
+      turn.lookup.command === input?.command &&
+      turn.batchCalls === 1
+    ) {
+      // Only a standalone, completed inspection can preserve current local
+      // measurements. Never issue a receipt for the failed inspection itself.
+      if (e.isError && turn.task) repeatedMethod(turn, 'repeatLookup', input.command);
+      turn.seen = turn.lookup.before.filter((r) => reusable(r, ctx.cwd));
+      delete turn.lookup;
+    }
     observeResult(s, turn, e, ctx.cwd, confined ? sandbox.cmd : undefined, local);
     if (recorded && !persist()) return;
     if (name === 'tool_search') {
@@ -546,57 +596,95 @@ export function registerLoop(pi, openStore = store) {
       name === 'codemode' &&
       file &&
       ['take_snapshot', 'list_console_messages', 'wait_for'].includes(local.op);
-    const files = file ? [localPath(fileURLToPath(file), ctx.cwd)] : [];
-    const script = invocation(confined ? sandbox.cmd : input?.command, ctx.cwd);
+    if (file && version(file.file, ctx.cwd) !== file.version) return;
+    const files = file ? [file.file] : [];
+    const script = confined ? sandbox.script : invocation(input?.command, ctx.cwd);
     if (['bash', 'powershell'].includes(name) || page) {
       files.push(
         ...[
           ...(active?.inputs || []),
           ...(active?.touched || []),
+          // Bind an existing artifact named by an old board at measurement time.
+          ...(active?.outcome?.match(/[\w./-]+\.(?:html?|[cm]?js|tsx?|py|css|jsx|go|rs|rb|php)\b/gi) || []),
           ...(active?.inputs?.length ? [] : turn.inspectedFiles || []),
           ...(script?.args.slice(1) || []),
         ].map((x) => localPath(x, ctx.cwd)),
       );
     }
     const observation = codeObservation(e, pi.getAllTools());
+    if (e.isError && (observation?.name || name.startsWith('mcp__'))) {
+      // A failed refresh is not a current inactive observation for a start.
+      const failed = invocationId(observation?.name || name, observation?.input || input);
+      turn.seen = turn.seen.filter((r) => !r.observed || r.invocation !== failed);
+    }
     const meta = {
       arguments: script?.args
         .slice(1)
         .map((x) => localPath(x, ctx.cwd))
         .filter(Boolean),
-      runs: confined ? sandbox.runs : undefined,
+      script,
+      isolated: confined,
       url,
       page,
       interacted: interactions.has(page),
+      filtered:
+        local?.op === 'list_console_messages' &&
+        (local.args.pageIdx > 0 ||
+          (local.args.types?.length > 0 && (local.args.types.includes('error') ? 'errors' : true))),
       files,
       observed:
         !!observation?.name ||
         (name.startsWith('mcp__') &&
-          pi.getAllTools().some((t) => t.name === name && t.annotations?.readOnlyHint)),
+          pi
+            .getAllTools()
+            .some(
+              (t) =>
+                t.name === name &&
+                t.annotations?.readOnlyHint === true &&
+                t.annotations?.destructiveHint !== true,
+            )),
     };
-    const r = receipt(
-      localRead ? 'mcp__chrome__' + local.op : observation?.name || name,
-      e,
-      confined ? { ...input, command: sandbox.cmd } : input,
-      ctx.cwd,
-      meta,
-    );
+    // Pi emits both the nested result and the literal code-mode transport.
+    // One observation, one receipt: the wrapper's timing/header and appended
+    // label are not another status reading or an independent measurement.
+    const child =
+      name === 'codemode' &&
+      e.toolCallId &&
+      (observation?.name || localRead) &&
+      turn.seen.findLast((r) => r.parent === e.toolCallId && r.name === (observation?.name || local.name));
+    if (
+      child &&
+      (e.isError || e.content?.some((x) => x.text?.includes('[Loop receipt ' + child.digest + ' ')))
+    )
+      return;
+    const r =
+      child ||
+      receipt(
+        localRead ? local.name : observation?.name || name,
+        e,
+        confined ? { ...input, command: sandbox.cmd } : observation?.input || input,
+        ctx.cwd,
+        meta,
+      );
     if (!r) return;
-    if (localRead || observation?.name) r.name = 'codemode';
-    if (active && r.subject && r.fullRead)
-      turn.inspectedFiles = [...new Set([...(turn.inspectedFiles || []), r.subject])].slice(-12);
-    if (s.workflow) markSource(s, e, r, pages, ctx.cwd);
-    if (!unresolved(s)) turn.inspectFirst = false;
-    if (s.design) r.designOffset = input?.offset ?? 1;
-    noteObservation(turn, r);
-    turn.seen.push(r);
+    if (!child) {
+      if (e.parentToolCallId) r.parent = e.parentToolCallId;
+      if (localRead || observation?.name) r.name = 'codemode';
+      if (active && r.subject && r.fullRead)
+        turn.inspectedFiles = [...new Set([...(turn.inspectedFiles || []), r.subject])].slice(-12);
+      if (s.workflow) markSource(s, e, r, pages, ctx.cwd);
+      if (!unresolved(s)) turn.inspectFirst = false;
+      if (s.design) r.designOffset = input?.offset ?? 1;
+      noteObservation(turn, r);
+      turn.seen.push(r);
+    }
     if (!webMode(s) && !s.design)
       return {
         content: [
           ...e.content,
           {
             type: 'text',
-            text: `${r.body === 'Command completed successfully' || r.image ? r.body + '\n' : ''}[Loop receipt ${r.digest} from ${r.name}. ${turn.native ? 'Use ID in evidence.' : 'Cite this id and match a short literal output excerpt verbatim. Put interpretation in note.'} A later mutation or shell call invalidates this receipt.]`,
+            text: `${r.body === 'Command completed successfully' || r.image ? r.body + '\n' : ''}[Loop receipt ${r.digest} from ${r.name}. ${turn.native ? 'Use ID in evidence.' : 'Cite this id and match a short literal output excerpt verbatim. Put interpretation in note.'} A later mutation or ordinary shell call invalidates this receipt.]`,
           },
         ],
       };
@@ -648,6 +736,7 @@ export function registerLoop(pi, openStore = store) {
       saveHandoff(s, turn);
       const verified = settleTurn(s, turn, ctx);
       cache = handoffReceipts(s, turn);
+      if (!turn.failure && turn.version === (s.goalVersion || 0)) priorWork = turn.watch;
       if (s.retry)
         notify(
           `Provider ${s.retry.kind}; retry ${s.retry.attempt} at ${new Date(s.retry.at).toISOString()}. Work is saved. /loop pause cancels the retry.`,

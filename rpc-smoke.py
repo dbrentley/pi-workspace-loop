@@ -28,8 +28,9 @@ class Model(http.server.BaseHTTPRequestHandler):
   if intake or audit or plan:
    target='DESIGN.md' if plan else ('GUIDE' if CASE in ('coverage','prerequisite') else 'README.md'); excerpt='Run helper.mjs' if target=='GUIDE' else source
    # The final audit must inspect the delivered artifact, not just the original brief.
-   output='result.txt' if CASE in ('idea','heal','quarantine') else 'SETUP.md'
-   output_text={'idea':'Watch the bot','heal':'fixed','quarantine':'fixed','drift':'User changed this file'}.get(CASE,source)
+   audit_output=audit and CASE!='prerequisite' and (CASE!='coverage' or 'write' in STEPS)
+   output='helper.mjs' if CASE=='coverage' else ('result.txt' if CASE in ('idea','heal','quarantine') else 'SETUP.md')
+   output_text={'coverage':'helper ok','idea':'Watch the bot','heal':'fixed','quarantine':'fixed','drift':'User changed this file'}.get(CASE,source)
    if not after:
     chunk({'tool_calls':[{'index':0,'id':'fixture_read','type':'function','function':{'name':'read','arguments':json.dumps({'path':target})}}]});chunk({},'tool_calls')
    else:
@@ -37,13 +38,15 @@ class Model(http.server.BaseHTTPRequestHandler):
     if CASE=='coverage' and audit and 'write' not in STEPS:report=dict(reopen=['T1'],reason='Required helper execution is unverified')
     if CASE=='idea' and audit and 'DESIGN.md' in prompt and not any(m.get('tool_call_id')=='fixture_design' for m in msgs):
      chunk({'tool_calls':[{'index':0,'id':'fixture_design','type':'function','function':{'name':'read','arguments':json.dumps({'path':'DESIGN.md'})}}]});chunk({},'tool_calls')
-    elif audit and CASE not in ('coverage','prerequisite') and not any(m.get('tool_call_id')=='fixture_output' for m in msgs):
+    elif audit_output and not any(m.get('tool_call_id')=='fixture_output' for m in msgs):
      chunk({'tool_calls':[{'index':0,'id':'fixture_output','type':'function','function':{'name':'read','arguments':json.dumps({'path':output})}}]});chunk({},'tool_calls')
     else:
-     if audit and CASE not in ('coverage','prerequisite'):
+     if audit_output:
       evidence=next(m for m in reversed(msgs) if m.get('tool_call_id')=='fixture_output')
       receipt=re.search(r'Loop receipt ([0-9a-f]{16})',str(evidence['content']))
-      report['checks']=[dict(tool='read',id=receipt[1] if receipt else None,match=output_text,note='Audited actual delivered artifact')]
+      artifact=dict(tool='read',id=receipt[1] if receipt else None,match=output_text,note='Audited actual delivered artifact')
+      # The input guide alone cannot audit a required script. Verify both.
+      report['checks']=(report['checks'] if CASE=='coverage' else [])+[artifact]
      chunk({'content':json.dumps(report)});chunk({},'stop')
   elif CASE.startswith('design') or (CASE=='idea' and 'DESIGN ONLY' in prompt):
    spec='# Signal Keep\n## Requirements\nWatch the bot offline.\n## Assumptions\nOne map.\n## Behavior\nThe bot chooses a tower.\n## Acceptance criteria\nInspect one wave.\n## Out of scope\nMultiplayer.\n'; revised=spec.replace('The bot chooses a tower.','Show the purchase reason.'); file='DESIGN-2.md'; read=('read',{'path':file}); src=('read',{'path':'README.md'});

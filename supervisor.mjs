@@ -92,7 +92,13 @@ export function flushUsage(s, turn) {
 export function saveHandoff(s, turn) {
   flushUsage(s, turn);
   const task = s.workflow?.tasks.find((t) => t.id === turn.task);
-  if (!task || turn.version !== (s.goalVersion || 0) || !turn.reads?.size) return;
+  if (!task || turn.version !== (s.goalVersion || 0)) return;
+  if (turn.watch && !turn.investigating && !turn.failure) {
+    const keys = [...turn.watch.milestones].filter((key) => !key.startsWith('file:')).slice(-24);
+    if (keys.length) task.recentMethods = { revision: turn.version, keys };
+    else delete task.recentMethods;
+  }
+  if (!turn.reads?.size) return;
   // A map for orientation only. It cannot become a read receipt on restart.
   const files = new Map((task.inspected || []).map((v) => [v.path, v]));
   for (const [key, read] of turn.reads) {
@@ -102,7 +108,8 @@ export function saveHandoff(s, turn) {
   task.inspected = [...files.values()].slice(-12);
 }
 // Never persist tool bodies or reuse measurements across a revision, task,
-// recovery or final-audit boundary. Only a report correction can reuse a test.
+// recovery or final-audit boundary. A confirmed read-only, isolated test can
+// accompany the same native task through its remaining file checks.
 export function handoffReceipts(s, turn) {
   if (s.phase !== 'active' || s.needsInspection || s.design || turn.version !== (s.goalVersion || 0)) return;
   const task = s.workflow?.tasks.find((t) => t.id === turn.task);
@@ -110,13 +117,18 @@ export function handoffReceipts(s, turn) {
     turn.native && task?.state === 'doing' && task.remaining && s.workflow.active === turn.task;
   if (!s.reportRepair && !continuation) return;
   const receipts = turn.seen.filter(
-    (r) => s.reportRepair || (r.kind === 'read' && r.subject && r.versions?.[r.subject]),
+    (r) =>
+      s.reportRepair ||
+      (r.kind === 'read' && r.subject && r.versions?.[r.subject]) ||
+      (r.kind === 'execution' && r.isolated && r.runs?.length && r.runs.every((p) => r.versions?.[p])),
   );
   return {
     task: turn.task,
     version: turn.version,
     stage: s.workflow?.stage,
-    receipts: [...new Map(receipts.map((r) => [r.digest, r])).values()].slice(-24),
+    receipts: [...new Map(receipts.map((r) => [r.digest, r])).values()]
+      .sort((a, b) => Number(!!a.isolated) - Number(!!b.isolated))
+      .slice(-24),
   };
 }
 export function reusable(r, cwd) {
@@ -136,10 +148,21 @@ export function retained(s, cache, cwd) {
   return cache.receipts.filter((r) => reusable(r, cwd));
 }
 export function workMemory(t, cwd) {
+  // Never import or recommend replaying an old shell command. Show the
+  // script and separately recorded workspace data paths, not argument text.
+  const previous = (t.previous?.proof || [])
+    .filter((p) => p.kind === 'execution' && p.runs?.length)
+    .slice(-3)
+    .map((p) =>
+      [...new Set([...p.runs, ...(p.arguments || [])])].filter((x) => p.versions?.[x]).slice(0, 12),
+    );
   const inspected = (t.inspected || [])
     .filter((v) => current({ versions: { [v.path]: v.version } }, cwd))
     .map((v) => v.path + (v.full ? '' : ' (partial)'));
   return [
+    previous.some((row) => row.length) &&
+      'Prior test files and inputs (history only; check relevance, not permission or proof): ' +
+        JSON.stringify(previous).slice(0, 1200),
     t.lastFinding && `Last checkpoint (history only): ${t.lastFinding}`,
     t.remaining && `Remaining: ${t.remaining}`,
     inspected.length &&

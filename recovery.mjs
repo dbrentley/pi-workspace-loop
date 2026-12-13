@@ -122,19 +122,23 @@ export function operationGuard(e, cwd) {
   const name = e.toolName,
     input = e.input || {};
   const scripts = ['bash', 'powershell'].includes(name) ? executions(input.command, cwd) : [];
-  const command = typeof input.command === 'string' ? hash(input.command.trim().replace(/\s+/g, ' ')) : null;
+  const inspection = (name === 'bash' && searchOnly(input.command)) || codeObservation(e)?.discovery;
+  // Preserve the exact bytes of a lookup identity. Normalizing whitespace
+  // would hide a newline separating two commands in a rewritten result.
+  const command =
+    typeof input.command === 'string'
+      ? hash(inspection ? input.command : input.command.trim().replace(/\s+/g, ' '))
+      : null;
   const target = input.pageId ?? input.url ?? input.path ?? input.requestId ?? input.id;
   return {
     fingerprint: callFingerprint(name, input),
     subjects: scripts.map((p) => hash(p)),
     ...(command ? { command } : {}),
     ...(target != null ? { resource: hash(String(target)) } : {}),
-    ...((name === 'bash' && searchOnly(input.command)) || codeObservation(e)?.discovery
-      ? { inspection: true }
-      : {}),
+    ...(inspection ? { inspection: true } : {}),
   };
 }
-export function replayReason(s, e, cwd, isolated, observation = false) {
+export function replayReason(s, e, cwd, isolated, observation = false, localScope) {
   const guard = operationGuard(e, cwd);
   const blocked =
     'This operation belongs to a previously recovered attempt. Inspect current state; do not repeat an unconfirmed action.';
@@ -153,12 +157,20 @@ export function replayReason(s, e, cwd, isolated, observation = false) {
   for (const journal of journals) {
     for (const op of journal?.operations || []) {
       if (op.isolated || op.inspection) continue;
+      // A previously returned local tab creation is not a replay of a
+      // click, navigation or script. Never forgive a missing or failed result.
+      if (localScope === 'open' && op.tool === e.toolName && op.fingerprint && op.result === 'returned')
+        continue;
       if (
         op.fingerprint === guard.fingerprint ||
         (op.command && guard.command === op.command) ||
         op.subjects?.some((x) => guard.subjects.includes(x))
       )
         return blocked;
+      // A newly opened tab can reuse a numeric ID from another browser
+      // process. A different action there is not the previous click. Exact
+      // identities, errors, missing results and explicit prohibitions still win.
+      if (localScope === 'fresh-page' && op.result === 'returned' && op.fingerprint && op.resource) continue;
       // An observation may bypass an unknown same-tool fallback, never an
       // exact recorded replay. A tool's current annotations can change.
       if (
@@ -180,10 +192,21 @@ export function recoverable(s, ctx) {
   // combine this fast path with a pending, opaque or unconfined operation.
   if (
     !j.lostUncertain &&
-    j.operations?.every((o) => o.tool === 'bash' && o.isolated && ['returned', 'error'].includes(o.result)) &&
-    j.operations.some((o) => o.result === 'error')
+    j.operations?.every(
+      (o) =>
+        o.tool === 'bash' &&
+        (o.isolated || (o.inspection && o.id)) &&
+        ['returned', 'error'].includes(o.result),
+    ) &&
+    j.operations.some((o) => o.isolated && o.result === 'error')
   ) {
-    return { findings: ['isolated offline test failed'], guard: [], files: [] };
+    const launcher = j.operations.some((o) => o.isolated && o.result === 'error' && o.launcherMissing);
+    return {
+      findings: [launcher ? 'browser launcher unavailable in isolation' : 'isolated offline test failed'],
+      guard: [],
+      files: [],
+      launcher,
+    };
   }
   try {
     const guard = new Set(),
@@ -211,6 +234,22 @@ export function settleOperations(s) {
     else if (op.result === 'error' && resolved.has(op.fingerprint)) failures.add(op);
   }
   if (failures.size) record(s, 'isolated-recheck', { ids: [...failures].map((o) => o.id) });
+  // A completed bounded lookup (e.g. an unmatched ls glob) is not an
+  // unknown effect. Keep the negative result in the ledger, never as proof.
+  // Settle per operation: no sibling, previous turn or missing result inherits it.
+  const lookups = ops.filter(
+    (o) =>
+      o.iteration === s.i &&
+      o.tool === 'bash' &&
+      o.inspection === true &&
+      o.id &&
+      o.fingerprint &&
+      o.result === 'error',
+  );
+  if (lookups.length) {
+    record(s, 'inspection-error', { ids: lookups.map((o) => o.id) });
+    for (const op of lookups) failures.add(op);
+  }
   if (
     j.opaque &&
     ops.length &&
@@ -238,7 +277,10 @@ export function prepareRecovery(s, ctx, diagnostic) {
   s.baselineTurn = s.needsInspection;
   if (!s.needsInspection) s.pendingEffects = null;
   s.reportRepair = false;
-  s.next = `Recover ${s.workflow?.active || 'the unfinished goal'}. ${findings.join('; ')}. Inspect current state and saved evidence first. Diagnose failed assertions, fix the cause and recheck offline. Do not replay clicks. No failed attempt is proof. Previously inspected: ${JSON.stringify(files)}.`;
+  const approach = decision.launcher
+    ? 'Do not rerun the launcher, install dependencies or bypass isolation. For a required browser check use a fresh scoped workspace new_page. Otherwise run only the current task’s direct check.'
+    : 'Diagnose failed assertions, fix the cause and recheck offline.';
+  s.next = `Recover ${s.workflow?.active || 'the unfinished goal'}. ${findings.join('; ')}. Inspect current state and saved evidence first. ${approach} Do not replay clicks. No failed attempt is proof. Previously inspected: ${JSON.stringify(files)}.`;
   record(s, 'diagnosed', { digest: key });
   if (s.healAttempts > 3)
     halt(
@@ -268,7 +310,7 @@ export function finishInspection(s, last, initialPaths) {
   s.inspectionStalls = 0;
   s.needsInspection = false;
   s.keepOnResume = false;
-  if (j?.opaque && j.operations?.some((o) => o.result === 'error')) {
+  if (j?.opaque && j.operations?.some((o) => o.result === 'error' && !o.inspection)) {
     const task = s.workflow?.active || 'goal';
     s.recoveryFailures = s.lastFailedTask === task ? (s.recoveryFailures || 0) + 1 : 1;
     s.lastFailedTask = task;
@@ -278,7 +320,7 @@ export function finishInspection(s, last, initialPaths) {
         'paused',
         'Four attempts without verified progress. Repeated tool failures on ' +
           task +
-          '. Review the failed checks or supply an alternative.',
+          '. Uncertain actions remain guarded. Use a different check.',
       );
   }
   if (j?.opaque) {

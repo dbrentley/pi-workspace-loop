@@ -13,39 +13,50 @@ export function localPath(raw, cwd = process.cwd()) {
 // from a data argument, echoed text, redirected command, or a conditional fallback.
 export function invocation(command, cwd = process.cwd()) {
   if (typeof command !== 'string' || /[\r\n]/.test(command)) return null;
-  if (/^node --test(?: tests?\/[\w.-]+\.(?:cjs|mjs|js))+$/.test(command)) {
-    const files = command.split(' ').slice(2);
-    if (files.length > 512 || new Set(files).size !== files.length) return null;
-    return {
-      program: 'node',
-      args: ['--test', '--test-concurrency=1', ...files],
-      runs: files.map((p) => localPath(p, cwd)),
-      fixture: true,
-    };
-  }
-  const batch = /^node --test tests\/([\w-]*)\*\.test\.(cjs|mjs|js)$/.exec(command);
-  if (batch) {
-    let files;
-    try {
-      files = readdirSync(path.join(cwd, 'tests'), { withFileTypes: true })
-        .filter(
-          (e) =>
-            e.isFile() &&
-            /^[\w.-]+$/.test(e.name) &&
-            e.name.startsWith(batch[1]) &&
-            e.name.endsWith('.test.' + batch[2]),
+  if (command.startsWith('node --test ')) {
+    // Resolve every selector, not just a lone glob. Losing the suite identity
+    // makes the tracker look like the test's only input and defeats isolation.
+    const files = [],
+      patterns = [];
+    const folders = new Map();
+    for (const spec of command.split(' ').slice(2)) {
+      const batch = /^(tests?)\/([\w-]*)\*\.test\.(cjs|mjs|js)$/.exec(spec);
+      if (!batch) {
+        if (!/^tests?\/[\w.-]+\.(?:cjs|mjs|js)$/.test(spec)) return null;
+        files.push(spec);
+      } else {
+        const [, dir, prefix, ext] = batch;
+        if (!folders.has(dir)) {
+          try {
+            folders.set(dir, readdirSync(path.join(cwd, dir), { withFileTypes: true }));
+          } catch {
+            return null;
+          }
+        }
+        const members = folders
+          .get(dir)
+          .filter(
+            (e) => !e.name.startsWith('.') && e.name.startsWith(prefix) && e.name.endsWith('.test.' + ext),
+          );
+        if (
+          !members.length ||
+          members.length > 512 ||
+          members.some((e) => !e.isFile() || !/^[-\w.]+$/.test(e.name))
         )
-        .map((e) => 'tests/' + e.name)
-        .sort();
-    } catch {
-      return null;
+          return null;
+        files.push(...members.map((e) => dir + '/' + e.name).sort());
+        patterns.push(spec);
+      }
+      if (files.length > 512) return null;
     }
-    if (!files.length || files.length > 512) return null;
+    const runs = files.map((p) => localPath(p, cwd));
+    if (new Set(runs).size !== files.length || runs.some((p) => !p)) return null;
     return {
       program: 'node',
       args: ['--test', '--test-concurrency=1', ...files],
-      runs: files,
+      runs,
       fixture: true,
+      ...(patterns.length ? { patterns } : {}),
     };
   }
   const m =
@@ -72,6 +83,7 @@ export function executions(command, cwd) {
   return calls.every(Boolean) ? calls.flatMap((x) => x.runs) : [];
 }
 export function testRunner(command) {
+  if (/^node --test .*\*/.test(command)) return false; // glob sets must be completely enumerated
   return /^(?:(?:npm|pnpm|yarn|bun) (?:run )?(?:test|check|build|lint)(?::[\w-]+)?|(?:node --test|pytest|python3? -m (?:unittest|pytest)|cargo test|go test|dotnet test|make (?:check|test)|mvn test|gradle test|\.\/gradlew test|bundle exec rspec))(?: [\w./:=*+-]+)*$/.test(
     command || '',
   );

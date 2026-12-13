@@ -2,11 +2,11 @@ import { start, resume, userText } from './core.mjs';
 import { newDesign, designSources, referencedSources } from './design.mjs';
 import { initWorkflow, resumeWorkflow } from './workflow.mjs';
 import { webMode } from './web.mjs';
-import { amendGoal, retireIsolatedHold } from './steering.mjs';
+import { amendGoal, restoreIntent, retireIsolatedHold } from './steering.mjs';
 import { addRequirements, inferRequirements, localPath, unresolved } from './verification.mjs';
 import { current, refreshEvidence } from './evidence.mjs';
 import { record } from './ledger.mjs';
-import { blockedRoots, rootMessage } from './scheduling.mjs';
+import { blockedRoots, rootMessage, resetAttempt } from './scheduling.mjs';
 import { restoreTrackerCascade } from './tracker-repair.mjs';
 
 // Upgrade controller-generated instructions in memory, including on status-only
@@ -97,7 +97,11 @@ export function continueRun(state, text, cwd, history) {
     s.max = null;
     s.left = null;
   }
+  const reason = s.reason;
   resume(s);
+  restoreIntent(s);
+  const active = s.workflow?.tasks.find((t) => t.state === 'doing' && t.id === s.workflow.active);
+  if (active && !unresolved(s)) resetAttempt(s, active, reason);
   delete s.retry;
   delete s.contextPressure;
   delete s.healAttempts;
@@ -105,7 +109,9 @@ export function continueRun(state, text, cwd, history) {
   if (!s.design && !s.requirements && !webMode(s))
     addRequirements(
       s,
-      [s.goal, ...(s.clarifications || [])].flatMap(inferRequirements).filter((v) => localPath(v.path, cwd)),
+      (s.effectiveClauses || [s.goal, ...(s.clarifications || [])])
+        .flatMap(inferRequirements)
+        .filter((v) => localPath(v.path, cwd)),
       cwd,
     );
   restoreTrackerCascade(s, cwd, history);

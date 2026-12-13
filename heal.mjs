@@ -19,10 +19,59 @@ export function isolateTest(command,cwd,call=invocation(command,cwd)){
  const argv=['/usr/bin/bwrap','--unshare-all','--die-with-parent','--new-session','--clearenv','--setenv','PATH','/usr/bin:/bin','--setenv','HOME','/tmp','--ro-bind','/usr','/usr','--ro-bind-try','/lib','/lib','--ro-bind-try','/lib64','/lib64','--proc','/proc','--dev','/dev','--tmpfs','/tmp','--ro-bind',realpathSync(cwd),'/workspace','--ro-bind',realpathSync(process.execPath),'/node','--chdir','/workspace','--','/node',...args];return argv.map(quote).join(' ');
 }
 // A tiny grammar, not a general-purpose shell safety filter. Anything else is unknown.
-export function searchOnly(command){if(typeof command!=='string'||/[\r\n]/.test(command)||/[`$<>]/.test(command.replace(/(?:^|\s)2>\/dev\/null(?=\s|;|\||$)/g,' ')))return false;
- const lexer=/\s+|'[^']*'|"[^"\\]*"|&&|[;|]|\\[()]|[\w./+,:=*^-]+/gy;const src=command.replace(/(?:^|\s)2>\/dev\/null(?=\s|;|\||$)/g,' ');let i=0;const pieces=[[]];let word=false;while(i<src.length){lexer.lastIndex=i;const m=lexer.exec(src);if(!m)return false;i=lexer.lastIndex;const t=m[0];if(/^\s/.test(t)){word=false;continue}if(['&&',';','|'].includes(t)){pieces.push([]);word=false}else{if(word)return false;if(t.includes('*')&&!/^['"]/.test(t)&&!(/^[\w./][\w./-]*\//.test(t)))return false;pieces.at(-1).push(t);word=true}}return pieces.every(tokens=>{
-  const [cmd,...rest]=tokens.map(t=>t.replace(/^(['"])(.*)\1$/,'$2')); if(cmd==='cut')return rest.length===1&&/^-[cb]\d+-\d+$/.test(rest[0]);if(cmd==='sleep')return rest.length===1&&/^\d{1,3}$/.test(rest[0]);if(cmd==='echo')return rest.every(t=>/^[\w= -]*$/.test(t));if(cmd==='sed')return rest.length===3&&rest[0]==='-n'&&/^\d+(?:,\d+)?p$/.test(rest[1])&&/^[\w./-]+$/.test(rest[2]);if(cmd==='cd')return rest.length===1&&/^[\w./-]+$/.test(rest[0]);if(!['grep','rg','head','tail','wc','ls','pwd','find'].includes(cmd))return false;
-  return rest.every(a=>!a.startsWith('-')||/^(?:-[ncilEFamrh]+|-\d+|-o|-type|-name|-iname|-size|-print|-printf|-maxdepth|--files|--)$/.test(a));});}
+export function searchOnly(command) {
+  if (
+    typeof command !== 'string' ||
+    /[\r\n]/.test(command) ||
+    /[`$<>]/.test(command.replace(/(?:^|\s)2>\/dev\/null(?=\s|;|\||$)/g, ' '))
+  )
+    return false;
+  const lexer = /\s+|'[^']*'|"[^"\\]*"|&&|[;|]|\\[()]|[\w./+,:=*^-]+/gy;
+  const src = command.replace(/(?:^|\s)2>\/dev\/null(?=\s|;|\||$)/g, ' ');
+  let i = 0;
+  const pieces = [[]];
+  let word = false;
+  while (i < src.length) {
+    lexer.lastIndex = i;
+    const m = lexer.exec(src);
+    if (!m) return false;
+    i = lexer.lastIndex;
+    const t = m[0];
+    if (/^\s/.test(t)) {
+      word = false;
+      continue;
+    }
+    if (['&&', ';', '|'].includes(t)) {
+      pieces.push([]);
+      word = false;
+    } else {
+      if (word) return false;
+      if (t.includes('*') && !/^['"]/.test(t) && !/^[\w./][\w./-]*\//.test(t)) return false;
+      pieces.at(-1).push(t);
+      word = true;
+    }
+  }
+  return pieces.every((tokens) => {
+    const [cmd, ...rest] = tokens.map((t) => t.replace(/^(['"])(.*)\1$/, '$2'));
+    if (cmd === 'cut') return rest.length === 1 && /^-[cb]\d+-\d+$/.test(rest[0]);
+    if (cmd === 'sleep') return rest.length === 1 && /^\d{1,3}$/.test(rest[0]);
+    if (cmd === 'echo') return rest.every((t) => /^[\w= -]*$/.test(t));
+    if (cmd === 'sed')
+      return (
+        rest.length === 3 && rest[0] === '-n' && /^\d+(?:,\d+)?p$/.test(rest[1]) && /^[\w./-]+$/.test(rest[2])
+      );
+    if (cmd === 'cd') return rest.length === 1 && /^[\w./-]+$/.test(rest[0]);
+    if (cmd === 'sha256sum') return rest.length > 0 && rest.every((a) => /^[\w.][\w./-]*$/.test(a));
+    if (!['grep', 'rg', 'head', 'tail', 'wc', 'ls', 'pwd', 'find'].includes(cmd)) return false;
+    return rest.every(
+      (a) =>
+        !a.startsWith('-') ||
+        (cmd === 'ls' && a === '-S') ||
+        (cmd === 'rg' && ['--hidden', '-g'].includes(a)) ||
+        /^(?:-[ncilEFamrh]+|-\d+|-o|-type|-name|-iname|-size|-print|-printf|-maxdepth|--files|--)$/.test(a),
+    );
+  });
+}
 function localPage(raw,cwd){try{const u=new URL(raw);return u.protocol==='file:'&&!u.host&&inside(fileURLToPath(u),cwd)&&/\.html?$/i.test(u.pathname)}catch{return false}}
 const chromeName=n=>n?.match(/^mcp__chrome(?:_devtools)?__(\w+)$/)?.[1];
 // Only built-in DOM inspection, not arbitrary page JS. Control changes are explicitly limited
