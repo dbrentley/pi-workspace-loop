@@ -1,7 +1,8 @@
 // Display only controller-accepted results. Never turn a model-proposed filename into an evidence link.
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { current } from './evidence.mjs';
+import { current, version } from './evidence.mjs';
+import { workspaceOutput } from './boundary.mjs';
 import { legacyQuestion } from './scope.mjs';
 import { unsupportedStatus } from './workload.mjs';
 import { nextTask, blockedRoots, rootMessage } from './scheduling.mjs';
@@ -94,24 +95,114 @@ function historical(s, cwd) {
     (p) => !current(p, cwd),
   );
 }
-export function goalCard(s, cwd) {
+function excerpt(text, limit) {
+  const value = String(text || '').trim();
+  if (value.length <= limit) return value;
+  const head = value.slice(0, Math.floor(limit * 0.62)).replace(/\s+\S*$/, '');
+  const tail = value.slice(-Math.floor(limit * 0.34)).replace(/^\S*\s+/, '');
+  return head + ' …\n… ' + tail;
+}
+// Build links from observed, version-matched paths, never model prose. Keep
+// screenshots separate: saving an image does not prove anyone examined it.
+function handoffLinks(s, tasks, proof, cwd, full) {
+  const links = new Map(),
+    stamps = new Map();
+  function add(file, stamp, label) {
+    if (!file || !stamp || links.has(file) || !workspaceOutput(file, cwd)) return;
+    if (!stamps.has(file)) stamps.set(file, version(file, cwd));
+    const url = link({ path: file }, cwd);
+    if (url && stamps.get(file) === stamp) links.set(file, `${label}: ${line(file)} — ${url}`);
+  }
+  const touched = [...new Set(tasks.flatMap((t) => t.touched || []))];
+  const priority = (p) =>
+    /(?:^|\/)index\.html?$/i.test(p)
+      ? 0
+      : /^(?:\.build|\.loop-tmp)\//.test(p)
+        ? 3
+        : s.goal?.includes(p)
+          ? 1
+          : 2;
+  for (const file of touched.sort((a, b) => priority(a) - priority(b)))
+    for (const p of proof)
+      add(file, p.versions?.[file], priority(file) === 3 ? 'Working file' : 'Changed file');
+  for (const a of [...(s.goalLoop?.assets || [])].reverse())
+    if (current(a, cwd)) add(a.path, a.versions?.[a.path], 'Capture');
+  for (const p of proof) {
+    if (p.path) add(p.path, p.versions?.[p.path], p.capture ? 'Capture' : 'Evidence');
+    for (const file of p.runs || []) add(file, p.versions?.[file], 'Check');
+    if (p.url && current(p, cwd)) {
+      const url = link({ url: p.url }, cwd);
+      if (url) links.set(url, 'Evidence: ' + url);
+    }
+  }
+  const all = [...links.values()];
+  return full || all.length <= 6 ? all : [...all.slice(0, 6), `+ ${all.length - 6} more in /loop results`];
+}
+export function goalCard(s, cwd, full = false) {
   const tasks = (s.workflow?.tasks || []).filter((t) => t.state === 'verified' && !unsupported(s, t));
   const proof = [...(s.finalResult?.proof || s.evidence || []), ...tasks.flatMap((t) => t.proof || [])];
-  return (
-    proofCard(
-      (historical(s, cwd) ? 'Historical completion — evidence changed: ' : 'complete: ') + line(s.goal),
-      s.finalResult?.summary || s.actions.at(-1),
-      proof,
-      cwd,
-    ) +
-    (tasks.length && !s.goalLoop ? '\nVerified tasks: ' + tasks.length : '') +
-    (s.usage ? '\nRun: ' + usageLine(s.usage) : '')
-  );
+  const title =
+    (historical(s, cwd) ? 'Historical completion — evidence changed: ' : 'complete: ') +
+    excerpt(line(s.goal), full ? Infinity : 160);
+  const work = tasks
+    .map((t) => t.summary || t.outcome)
+    .filter(Boolean)
+    .join('\n');
+  const review = s.finalResult?.summary || s.actions?.at(-1);
+  const links = handoffLinks(s, tasks, proof, cwd, full);
+  // Older boards can have accepted path observations without a version.
+  // Keep their evidence references separate from version-checked outputs.
+  const legacy = !s.goalLoop && [
+    ...new Set(
+      proof
+        .filter((p) => p.path && !p.versions?.[p.path])
+        .map((p) => link(p, cwd))
+        .filter(Boolean),
+    ),
+  ];
+  const labels = new Map([
+    ['browser', 'browser observations'],
+    ['execution', 'command results'],
+    ['console', 'console inspection'],
+    ['pixels', 'pixel checks'],
+    ['read', 'file inspection'],
+    ['grep', 'file inspection'],
+    ['ls', 'workspace inspection'],
+    ['find', 'workspace inspection'],
+  ]);
+  const kinds = (items) =>
+    [...new Set(items.map((p) => labels.get(p.kind || p.tool) || p.kind || p.tool).filter(Boolean))].join(
+      ', ',
+    );
+  const workChecks = kinds(tasks.flatMap((t) => t.proof || []));
+  const reviewChecks = kinds(s.finalResult?.proof || s.evidence || []);
+  const receipts = [...new Set(proof.filter((p) => p.id).map((p) => `${p.tool}:${p.id}`))];
+  return [
+    title,
+    work && work !== review && 'Work performed\n' + excerpt(work, full ? Infinity : 640),
+    links.length && 'Files and links\n' + links.join('\n'),
+    review && (tasks.length ? 'Final review' : 'Result') + '\n' + excerpt(review, full ? Infinity : 540),
+    legacy?.length && legacy.map((url) => 'Evidence: ' + url + ' (unversioned)').join('\n'),
+    [
+      workChecks && 'Implementation evidence: ' + workChecks,
+      reviewChecks && (tasks.length ? 'Review evidence: ' : 'Evidence: ') + reviewChecks,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    tasks.length && !s.goalLoop && 'Verified tasks: ' + tasks.length,
+    full && receipts.length && 'Receipts: ' + receipts.join(', '),
+    s.quarantine && 'Unconfirmed actions were not counted as proof. See /loop history.',
+    (s.i || s.usage) &&
+      'Run: ' +
+        [s.i && `${s.i} iteration${s.i === 1 ? '' : 's'}`, usageLine(s.usage)].filter(Boolean).join(' · '),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 export function resultsText(s, cwd) {
   if (!s) return 'No workspace loop.';
   if (s.goalLoop) {
-    if (s.phase === 'complete') return goalCard(s, cwd);
+    if (s.phase === 'complete') return goalCard(s, cwd, true);
     return [
       s.phase + ': ' + s.goal,
       activityLine(s),

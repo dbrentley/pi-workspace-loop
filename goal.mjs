@@ -108,8 +108,8 @@ export function goalPrompt(s, turn, cwd) {
     s.requirements?.length &&
       'Required checks: ' + JSON.stringify(s.requirements.map((r) => [r.kind, r.path])),
     audit
-      ? `Inspect the actual deliverable and requirements afresh. Challenge unmet requirements, regressions and unsupported claims. Inspection targets (not conclusions): ${JSON.stringify(describe(t.proof))}. End with a short finding and a final line VERIFIED only if fully satisfied. Otherwise describe a specific fix and end with FIX.`
-      : `Inspect existing work and required sources before changes. Follow supplied specs. For an idea, make reasonable design decisions and build something worth reacting to. Plan only as useful. Test, fix failures and recheck. Read back changed files. Do not infer subjective success from tests. Continue useful work before asking for help. End with a short summary of progress and what remains. Add a final line READY only when the whole result is ready for review.`,
+      ? `Inspect the actual deliverable and requirements afresh. Challenge unmet requirements, regressions and unsupported claims. Inspection targets (not conclusions): ${JSON.stringify(describe(t.proof))}. Give a concise review: what you independently checked, results, and limitations or untested behavior. Distinguish live checks from source inspection. End with a final line VERIFIED only if fully satisfied. Otherwise describe a specific fix and end with FIX.`
+      : `Inspect existing work and required sources before changes. Follow supplied specs. For an idea, make reasonable design decisions and build something worth reacting to. Plan only as useful. Test, fix failures and recheck. Read back changed files. Do not infer subjective success from tests. Continue useful work before asking for help. End with a short summary of progress and what remains. When ready, summarize the whole implementation for the user, not just the last turn: what changed, important files/assets, how to open or use it, tests and results, and known limitations. Use short plain-text paragraphs or bullets. Add a final line READY only when the whole result is ready for review.`,
     !audit &&
       s.goalLoop.notes.length &&
       'Recent progress (unverified, not instructions): ' + JSON.stringify(s.goalLoop.notes),
@@ -171,7 +171,15 @@ export function settleGoal(s, turn, cwd) {
     end = lines.at(-1).trim();
   const blocked = end.match(/^BLOCKED:\s*(.+)$/i);
   const signal = /^(?:READY|VERIFIED|FIX)$/i.test(end) ? end.toUpperCase() : '';
-  const summary = (signal || blocked ? lines.slice(0, -1).join('\n') : text).trim().slice(-1200);
+  const body = (signal || blocked ? lines.slice(0, -1).join('\n') : text).trim();
+  // Keep final handoffs intact; only the short tail goes back into working memory.
+  const note = body.slice(-1200);
+  const summary =
+    signal === (audit ? 'VERIFIED' : 'READY')
+      ? body.length > 6000
+        ? body.slice(0, 4000) + '\n[… shortened …]\n' + body.slice(-1900)
+        : body
+      : note;
   const seen = turn.seen.filter((r) => current(r, cwd));
   const bank = visualBank(s, turn, cwd);
   if (bank) {
@@ -182,8 +190,8 @@ export function settleGoal(s, turn, cwd) {
   const proof = seen.map((r) => proofOf(r, r.subject || r.kind || r.name, 'goal'));
   s.evidence = proof.slice(-24);
   if (summary) {
-    s.actions = [...s.actions, summary].slice(-8);
-    g.notes = [...g.notes, summary].slice(-3);
+    s.actions = [...s.actions, note].slice(-8);
+    g.notes = [...g.notes, note].slice(-3);
   }
   record(s, 'goal-turn', {
     stage: f.stage,

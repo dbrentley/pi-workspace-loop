@@ -1,4 +1,6 @@
-# Workspace Loop 4.0.2 — design contract
+# Workspace Loop 4.0.3 — design contract
+
+The completion handoff combines the accepted implementation and independent review only after settlement. Direct-mode terminal summaries keep up to 6,000 characters each; working notes remain bounded separately. Current capture links use a display-only index of up to 24 saved screenshots bound to image and HTML content versions. This index never supplies verification or authorization.
 
 Managed input uses a live inventory check, one ordinary policy-gated Chrome child, another inventory check and a fresh snapshot. A click cannot preserve pre-click DOM proof. New measured transitions count as progress even if later actions invalidate their evidence. Scratch removal requires an explicit goal, a single-use creation record, unchanged identity and content, and a persisted intent. It does not infer ownership from old paths or chat.
 

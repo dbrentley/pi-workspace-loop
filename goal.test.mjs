@@ -13,7 +13,58 @@ import { policy } from './policy.mjs';
 import { version } from './evidence.mjs';
 import { guidance } from './progress.mjs';
 import { projectLoopContext } from './context.mjs';
-import { resultsText } from './results.mjs';
+import { resultsText, goalCard } from './results.mjs';
+test('completion handoff keeps implementation, verified files and review separate, even after reload or drift', (t) => {
+  const { s, cwd, step, write, read } = fixture(t, 'Create calendar.txt.');
+  const asset = 'july #1.svg';
+  write(asset, '<svg/>');
+  write('screen shot.webp', 'pixels');
+  write('pretend.txt', 'not evidence');
+
+  const paths = ['calendar.txt', asset];
+  s.workflow.tasks[0].touched = paths;
+  const work =
+    'Implemented July calendar and a printable graphic.\n' +
+    'Further detail. '.repeat(105) +
+    '\nOpen calendar.txt. Print preview not tested.';
+  const review =
+    'Confirmed July independently.\n' + 'Source details. '.repeat(106) + '\nNo printer was connected.';
+  step(work + '\nREADY', paths.map(read));
+  assert.equal(s.workflow.stage, 'audit', s.next);
+  assert.doesNotMatch(goalPrompt(s, {}, cwd), /Implemented July/);
+  step(review + '\nVERIFIED', paths.map(read));
+  assert.equal(s.phase, 'complete');
+  s.goalLoop.assets = [
+    {
+      path: 'screen shot.webp',
+      versions: {
+        'screen shot.webp': version('screen shot.webp', cwd),
+        'calendar.txt': version('calendar.txt', cwd),
+      },
+    },
+  ];
+  const state = JSON.parse(JSON.stringify(s));
+  const short = goalCard(state, cwd),
+    full = resultsText(state, cwd);
+  for (const text of [short, full]) {
+    assert.match(text, /Implemented July/);
+    assert.match(text, /Confirmed July independently/);
+    assert.match(text, /No printer was connected/);
+    assert.match(text, /Print preview not tested/);
+    assert.match(text, /file:.*july%20%231.svg/);
+    assert.match(text, /file:.*screen%20shot.webp/);
+    assert.doesNotMatch(text, /pretend.txt/);
+  }
+  assert.ok(short.length < 2400);
+  assert.doesNotMatch(short, /Receipts:/);
+  assert.match(full, /Receipts:/);
+  assert.ok(full.includes(work) && full.includes(review));
+  write('calendar.txt', 'August');
+  fs.unlinkSync(path.join(cwd, asset));
+  const stale = resultsText(state, cwd);
+  assert.match(stale, /Historical completion/);
+  assert.doesNotMatch(stale, /file:.*(?:calendar.txt|july%20|screen%20)/);
+});
 import { tabTool, matchesTab } from './tabs.mjs';
 import { cleanupTool, cleanupRequested, rememberScratch } from './scratch.mjs';
 import { observeUI } from './ui-routes.mjs';

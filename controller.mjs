@@ -90,7 +90,7 @@ export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
 import { tabName, tabTool, tabLimit } from './tabs.mjs';
 import { prepareGoal, missingSources, rememberSource } from './goal.mjs';
-const controllerVersion = '4.0.2';
+const controllerVersion = '4.0.3';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -161,7 +161,9 @@ export function registerLoop(pi, openStore = store) {
     if (s?.phase === 'complete')
       message =
         goalCard(s, ctx.cwd) +
-        (s.goalLoop ? '\nEvidence: /loop results' : '\nTask summaries and evidence: /loop results') +
+        (s.goalLoop
+          ? '\nFull handoff, links and receipts: /loop results'
+          : '\nTask summaries and evidence: /loop results') +
         (full ? '\n\n' + detail() : '');
     else if (s?.phase === 'paused') {
       const canRecover =
@@ -963,8 +965,14 @@ export function registerLoop(pi, openStore = store) {
       }
     }
     observeResult(s, turn, e, ctx.cwd, confined ? sandbox.cmd : undefined, local);
-    if (recorded && !e.isError && turn.cleanup && turn.version === (s.goalVersion || 0)) {
-      if (name === 'write' && turn.newScratch?.id === e.toolCallId && turn.newScratch?.path === p && p)
+    if (recorded && !e.isError && s.goalLoop && turn.version === (s.goalVersion || 0)) {
+      if (
+        turn.cleanup &&
+        name === 'write' &&
+        turn.newScratch?.id === e.toolCallId &&
+        turn.newScratch?.path === p &&
+        p
+      )
         rememberScratch(s, p, ctx.cwd, turn.newScratch.stamp);
       if (
         name === local?.name &&
@@ -973,7 +981,19 @@ export function registerLoop(pi, openStore = store) {
         turn.shot?.targets
       ) {
         const file = savedShot(turn.shot.targets, e, ctx.cwd);
-        if (file) rememberScratch(s, file, ctx.cwd, version(file, ctx.cwd));
+        const grant = localPages.get(local.args.pageId);
+        const stamp = file && version(file, ctx.cwd);
+        if (stamp && turn.cleanup) rememberScratch(s, file, ctx.cwd, stamp);
+        // Display-only index. A saved screenshot is not evidence of visual review.
+        if (
+          stamp &&
+          grant?.version &&
+          grant.task === turn.task &&
+          grant.version === version(grant.file, ctx.cwd)
+        ) {
+          const asset = { path: file, versions: { [file]: stamp, [grant.file]: grant.version } };
+          s.goalLoop.assets = [...(s.goalLoop.assets || []).filter((a) => a.path !== file), asset].slice(-24);
+        }
       }
     }
     if (recorded && !persist()) return;

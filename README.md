@@ -34,7 +34,7 @@ To update, pause any active run, exit Pi and run:
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.0.2; validator: 4.0.2`. Updating doesn't resume anything. Don't load two copies of the extension.
+Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.0.3; validator: 4.0.3`. Updating doesn't resume anything. Don't load two copies of the extension.
 
 **Existing checkpoints keep their workflow.** `/loop resume` preserves the board, proof and unresolved effects of older runs. It does not convert unfinished work to success or silently drop requirements. A new workspace goal uses direct mode by default. `/loop stop` ends a run permanently; do not use it just to update.
 
@@ -47,6 +47,12 @@ Start a fresh Pi session in the original workspace. `/loop status` should show `
 - A failed attempt isn't completion. Repeated identical observations trigger a change of approach and eventually a pause, rather than a fixed number of turns for the goal. There is no default elapsed-time or iteration limit. Keep Pi running; this isn't a daemon.
 
 For explicit file references use `/loop start --from=SPEC.md …`. Optional limits: `--iterations=N`, `--minutes=M`. `/loop start --board …` selects the [older planning and ticket workflow](docs/BOARD.md). URL-based intake and `--web-only` retain their scoped source and citation paths. Web-only work cannot inspect local files.
+
+## What you get at completion
+
+The completion notice pairs the implementation summary with a separate review: what changed, how to use it, what was checked and any limitations. It includes a short list of file links, iterations and reported token usage. Run `/loop results` for the longer direct-mode handoff, remaining links and receipt IDs, even after restarting Pi. Older checkpoints can only show what they saved.
+
+Links come from recorded observations, not filenames proposed in prose. Saved screenshots are labeled **Capture**, not treated as proof of a visual review. Changed or missing files lose their current links. `file:` links refer to the machine running Pi; use the relative paths over SSH. No extra report files are added to your project.
 
 ## While it runs
 
