@@ -34,7 +34,7 @@ To update, pause any active run, exit Pi and run:
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.0.1; validator: 4.0.1`. Updating doesn't resume anything. Don't load two copies of the extension.
+Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.0.2; validator: 4.0.2`. Updating doesn't resume anything. Don't load two copies of the extension.
 
 **Existing checkpoints keep their workflow.** `/loop resume` preserves the board, proof and unresolved effects of older runs. It does not convert unfinished work to success or silently drop requirements. A new workspace goal uses direct mode by default. `/loop stop` ends a run permanently; do not use it just to update.
 
@@ -65,6 +65,10 @@ Use Pi steering to change the request while it runs. Newer instructions override
 ## Browser housekeeping
 
 For local HTML, the model can use `loop_tabs` when Chrome exposes `new_page`, `list_pages` and `close_page`. It reuses the same current file and limits recognized opens to three concurrent reservations per active run. New managed tabs use separate isolated contexts, not your signed-in browser state. The model can release finished tabs during work; review asks for cleanup and direct mode reminds once if omitted.
+
+`loop_tabs` uses Chrome MCP, not a second browser. `{pageId}` inspects a managed tab. `{pageId,uid}` clicks a unique current control and `{pageId,key}` presses a key. Both recheck ownership and return a fresh snapshot when possible. The agent must verify the resulting state; a successful click alone isn't a pass. For creative goals, explicitly separate the agent’s critique from verified behavior. Tests cannot certify enjoyment or replace requested human approval.
+
+When a direct goal explicitly asks to remove the agent’s own temporary files, `loop_cleanup {}` lists eligible scratch files. `loop_cleanup {path}` removes one unchanged file created by the loop directly under `.loop-tmp/` or `.build/`. No recursive deletion, old untracked files, linked files or arbitrary shell cleanup. Preserve and disclose legacy leftovers that lack ownership records.
 
 Cleanup checks the live page ID, URL, isolated context and in-memory session. It won't close the last page, pages it cannot identify, or tabs inherited after restart. An interrupted, redirected, failed or unsupported browser operation can leave a tab behind; check Chrome if the loop reports retained tabs. Unmanaged opens consume capacity but aren't automatically closed. This is not a browser-wide limit on popups, subprocesses or other extensions.
 

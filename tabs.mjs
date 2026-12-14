@@ -29,16 +29,22 @@ export function tabTool(active) {
     name: tabName,
     label: 'Manage loop tabs',
     description:
-      'Open or reuse a local workspace HTML tab with {url}. Call with {} to release only confirmed loop tabs when done. Use alone.',
+      'Use alone. Open/reuse workspace HTML {url}. Inspect {pageId}. Click {pageId,uid} or press {pageId,key} once and see a fresh snapshot. Only {} releases confirmed tabs.',
     defaultActive: false,
     exposure: 'model-only',
     executionMode: 'sequential',
     parameters: {
       type: 'object',
-      properties: { url: { type: 'string', minLength: 1 } },
+      properties: {
+        url: { type: 'string', minLength: 1 },
+        pageId: { type: 'integer', minimum: 1 },
+        uid: { type: 'string', pattern: '^[0-9]+_[0-9]+$' },
+        key: { type: 'string', minLength: 1, maxLength: 64 },
+      },
       additionalProperties: false,
     },
-    async execute(id, { url }, signal, _update, ctx) {
+    async execute(id, args, signal, _update, ctx) {
+      const { url, pageId, uid, key } = args;
       const { s, turn } = active();
       const valid = () =>
         turn &&
@@ -51,17 +57,80 @@ export function tabTool(active) {
         !turn.inspectFirst;
       if (!valid()) return reply('No active tab request.');
       const tabs = turn.tabs;
-      async function call(name, input) {
+      async function call(name, input, raw = false) {
         if (!valid() || !ctx.tools.some((t) => t.name === name)) return;
         turn.tabChild = { name, input: { ...input }, parent: id };
         try {
           const out = await ctx.executeTool(name, input, { signal });
+          if (valid() && raw) return out;
           if (!out.isError && valid()) return inventory(out.result);
         } finally {
           delete turn.tabChild;
         }
       }
       try {
+        if (pageId !== undefined) {
+          const tab = tabs.get(pageId),
+            page = turn.localPages.get(pageId);
+          if (
+            !Number.isSafeInteger(pageId) ||
+            !tab ||
+            !page?.session ||
+            s.workflow.stage !== 'execute' ||
+            url !== undefined ||
+            (uid !== undefined && key !== undefined) ||
+            Object.keys(args).some((k) => !['pageId', 'uid', 'key'].includes(k))
+          )
+            return reply('Use one managed pageId and at most one action.');
+          const current = async () => {
+            const rows = await call(tab.ns + 'list_pages', {});
+            return (
+              valid() &&
+              matchesTab(rows?.get(pageId), tab) &&
+              page.session === tab.session &&
+              turn.localPages.get(pageId) === page &&
+              page.task === turn.task &&
+              page.namespace === tab.ns &&
+              !!page.version &&
+              version(page.file, ctx.cwd) === page.version
+            );
+          };
+          if (!(await current()))
+            return reply('Page identity or file version not confirmed. No action taken.');
+          const text = (out) =>
+            out?.result?.content
+              ?.filter((c) => c.type === 'text')
+              .map((c) => c.text)
+              .join('\n') || '';
+          let result = '';
+          if (uid !== undefined || key !== undefined) {
+            if (!page.view || (uid !== undefined && !page.labels?.has(uid)))
+              return reply('Inspect {pageId} first and choose a unique current control.');
+            const action = await call(
+              tab.ns + (uid !== undefined ? 'click' : 'press_key'),
+              uid !== undefined ? { pageId, uid } : { pageId, key },
+              true,
+            );
+            result = text(action).slice(0, 1600);
+            if (!action || action.isError)
+              return reply('Input not confirmed; inspect before trying another action. ' + result);
+            if (!(await current()))
+              return reply('Input sent; page changed or unavailable. Do not repeat. ' + result);
+          }
+          const snapshot = await call(tab.ns + 'take_snapshot', { pageId }, true);
+          return reply(
+            [
+              result,
+              snapshot && !snapshot.isError
+                ? 'Current snapshot:'
+                : 'Snapshot not confirmed. Do not repeat input.',
+              text(snapshot),
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          );
+        }
+        if (Object.keys(args).some((k) => k !== 'url')) return reply('Supply pageId to inspect or interact.');
         if (url !== undefined) {
           if (
             s.workflow.stage !== 'execute' ||
@@ -78,7 +147,13 @@ export function tabTool(active) {
             ) {
               const rows = await call(t.ns + 'list_pages', {});
               if (matchesTab(rows?.get(pageId), t))
-                return reply(`Reuse pageId ${pageId}. Take a fresh snapshot.`);
+                return reply(
+                  `Reuse pageId ${pageId}. Take a fresh snapshot with loop_tabs {"pageId":${pageId}}.`,
+                );
+              if (!rows || rows.has(pageId))
+                return reply('Existing tab identity not confirmed. No duplicate opened.');
+              tabs.delete(pageId);
+              turn.localPages.delete(pageId);
             }
           }
           if (tabs.size + (turn.unmanaged?.size || 0) >= tabLimit)

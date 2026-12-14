@@ -66,7 +66,11 @@ import { settleTurn } from './settlement.mjs';
 import { refreshEvidence, version, invocationId, current, criteriaFor } from './evidence.mjs';
 import { probeCall, probeRestricted, visualChecks, pixelTool, pixelName } from './visual.mjs';
 import { invocation } from './execution.mjs';
-import { record } from './ledger.mjs';
+import { record, hash } from './ledger.mjs';
+import { cleanupName, cleanupRequested, cleanupTool, rememberScratch } from './scratch.mjs';
+import { workspaceOutput } from './boundary.mjs';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { checkpointName, checkpointTool } from './checkpoint.mjs';
 import { clickRoute, exhausted, changeTarget, noteClick, observeUI, actionOnPage } from './ui-routes.mjs';
 import { profileReading, statusRoutes } from './workload.mjs';
@@ -86,7 +90,7 @@ export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
 import { tabName, tabTool, tabLimit } from './tabs.mjs';
 import { prepareGoal, missingSources, rememberSource } from './goal.mjs';
-const controllerVersion = '4.0.1';
+const controllerVersion = '4.0.2';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -106,6 +110,7 @@ export function registerLoop(pi, openStore = store) {
   const pages = new Map(),
     localPages = new Map(),
     interactions = new Set();
+  pi.registerTool?.(cleanupTool(() => ({ s, turn }), persist));
   pi.registerTool?.(tabTool(() => ({ s, turn })));
   pi.registerTool?.(captureTool(() => ({ s, turn })));
   pi.registerTool?.(pixelTool(() => ({ s, turn })));
@@ -199,6 +204,7 @@ export function registerLoop(pi, openStore = store) {
     tabs.clear();
     unmanaged.clear();
     visualAccess(tabName, false);
+    visualAccess(cleanupName, false);
     visualAccess(pixelName, false);
     visualAccess(captureName, false);
     reporting(false);
@@ -316,6 +322,18 @@ export function registerLoop(pi, openStore = store) {
         turn.tabs = tabs;
         turn.unmanaged = unmanaged;
       }
+      turn.cleanup = visualAccess(
+        cleanupName,
+        !!(
+          task &&
+          cleanupRequested(s) &&
+          !inspectFirst &&
+          !s.baselineTurn &&
+          !s.reportRepair &&
+          s.workflow.stage === 'execute' &&
+          !s.quarantine
+        ),
+      );
       const visualEnabled = turn.native || s.goalLoop;
       turn.visual = !!(task && visualEnabled && !inspectFirst && visualChecks(task).length);
       const shot =
@@ -338,7 +356,9 @@ export function registerLoop(pi, openStore = store) {
       );
       if (task && !inspectFirst && !s.reportRepair && !webMode(s) && !s.design) {
         const checks = criteriaFor(s, task, ctx.cwd);
-        turn.watch.ui = checks.some((c) => ['browser', 'screenshot', 'pixels'].includes(c.kind));
+        turn.watch.ui =
+          !!(s.goalLoop && turn.tabs?.size) ||
+          checks.some((c) => ['browser', 'screenshot', 'pixels'].includes(c.kind));
         if (turn.watch.ui)
           turn.browserTools = chrome.filter((name) =>
             /^mcp__chrome(?:_devtools)?__(click|press_key)$/.test(name),
@@ -526,6 +546,21 @@ export function registerLoop(pi, openStore = store) {
       };
     if (turn.proposal || (turn.cutout && e.toolName !== checkpointName))
       return { block: true, terminate: true, reason: 'Work session closed. Await settlement.' };
+    if (e.toolName === cleanupName) {
+      if (
+        !turn.cleanup ||
+        !e.toolCallId ||
+        e.parentToolCallId ||
+        turn.batchSize > 1 ||
+        turn.batchCalls ||
+        turn.cleanupCall ||
+        turn.inspectFirst ||
+        missingSources(s, turn.seen, ctx.cwd).length
+      )
+        return { block: true, reason: 'Use loop_cleanup alone after reading requirements.' };
+      turn.cleanupCall = e.toolCallId;
+      return;
+    }
     if (e.toolName === tabName) {
       if (
         !turn.tabs ||
@@ -548,7 +583,9 @@ export function registerLoop(pi, openStore = store) {
       JSON.stringify(e.input) === JSON.stringify(child.input);
     if (child && e.parentToolCallId === child.parent && !managedChild)
       return { block: true, reason: 'Unexpected tab operation.' };
-    if (managedChild && !e.toolName.endsWith('__new_page')) {
+    // Only inventory and release are special. Input and the follow-up snapshot
+    // must pass ordinary policy, replay checks and observation hooks.
+    if (managedChild && /__(list_pages|close_page)$/.test(e.toolName)) {
       const close = e.toolName.endsWith('__close_page');
       const denied = replayReason(s, e, ctx.cwd, false, !close);
       if (denied) return { block: true, reason: denied };
@@ -624,7 +661,7 @@ export function registerLoop(pi, openStore = store) {
     }
     const decision = policy(
       s,
-      managedChild ? { ...e, input: { url: e.input.url } } : e,
+      managedChild && tabOp?.op === 'new_page' ? { ...e, input: { url: e.input.url } } : e,
       ctx,
       turn,
       available,
@@ -682,6 +719,7 @@ export function registerLoop(pi, openStore = store) {
       if (
         turn.batchCalls === 1 &&
         (!e.parentToolCallId ||
+          managedChild ||
           (turn.pixels && probeCall(call)) ||
           (turn.capture && call.op === 'take_screenshot'))
       )
@@ -722,6 +760,19 @@ export function registerLoop(pi, openStore = store) {
         before: turn.seen,
       });
       e.input.command = decision.wrapper;
+    }
+    if (
+      turn.cleanup &&
+      e.toolName === 'write' &&
+      e.toolCallId &&
+      turn.batchSize === 1 &&
+      !e.parentToolCallId &&
+      typeof e.input.content === 'string' &&
+      workspaceOutput(e.input.path, ctx.cwd)
+    ) {
+      const path = localPath(e.input.path, ctx.cwd);
+      if (/^\.(loop-tmp|build)\//.test(path) && !existsSync(resolve(ctx.cwd, path)))
+        turn.newScratch = { id: e.toolCallId, path, stamp: hash(e.input.content) };
     }
     journal(s, e.toolName, e.input, ctx.cwd, turn.seen, e.toolCallId, guard);
     turn.seen = [];
@@ -770,7 +821,14 @@ export function registerLoop(pi, openStore = store) {
     }
     const { toolName: name, input } = e,
       local = browserCall(e);
-    if (name === checkpointName || name === pixelName || name === captureName || name === tabName) return;
+    if (
+      name === cleanupName ||
+      name === checkpointName ||
+      name === pixelName ||
+      name === captureName ||
+      name === tabName
+    )
+      return;
     if (turn.tabChild?.parent && turn.tabChild.parent === e.parentToolCallId && name === turn.tabChild.name) {
       if (local?.op === 'list_pages') return;
       if (local?.op === 'new_page') local.args = { url: input.url };
@@ -799,6 +857,7 @@ export function registerLoop(pi, openStore = store) {
       }
       const opened = trackLocalPage(local, e, localPages, ctx.cwd);
       if (opened != null) {
+        if (s.goalLoop) turn.watch.ui = true;
         interactions.delete(opened);
         const grant = localPages.get(opened);
         Object.assign(grant, {
@@ -904,6 +963,19 @@ export function registerLoop(pi, openStore = store) {
       }
     }
     observeResult(s, turn, e, ctx.cwd, confined ? sandbox.cmd : undefined, local);
+    if (recorded && !e.isError && turn.cleanup && turn.version === (s.goalVersion || 0)) {
+      if (name === 'write' && turn.newScratch?.id === e.toolCallId && turn.newScratch?.path === p && p)
+        rememberScratch(s, p, ctx.cwd, turn.newScratch.stamp);
+      if (
+        name === local?.name &&
+        local.op === 'take_screenshot' &&
+        turn.shot?.id === e.toolCallId &&
+        turn.shot?.targets
+      ) {
+        const file = savedShot(turn.shot.targets, e, ctx.cwd);
+        if (file) rememberScratch(s, file, ctx.cwd, version(file, ctx.cwd));
+      }
+    }
     if (recorded && !persist()) return;
     if (name === 'tool_search') {
       if (
@@ -927,7 +999,18 @@ export function registerLoop(pi, openStore = store) {
       }
     }
     if (!reconcile(e, p)) return;
-    if (turn.batchMayMutate && (turn.batchCalls !== 1 || !['bash', 'powershell'].includes(name))) {
+    const afterManagedInput =
+      local?.op === 'take_snapshot' &&
+      name === local.name &&
+      turn.tabChild?.name === name &&
+      e.parentToolCallId === turn.tabCall &&
+      !!turn.tabCall &&
+      turn.batchSize <= 1;
+    if (
+      !afterManagedInput &&
+      turn.batchMayMutate &&
+      (turn.batchCalls !== 1 || !['bash', 'powershell'].includes(name))
+    ) {
       // A scoped action supersedes UI state, not unchanged files. Never
       // restore DOM or live status observations from before an interaction.
       if (scoped && !e.parentToolCallId && ['click', 'press_key'].includes(local.op)) {
@@ -939,8 +1022,18 @@ export function registerLoop(pi, openStore = store) {
           }
       }
       turn.seen =
-        scoped && (!e.parentToolCallId || turn.shot?.saved)
-          ? scope.before.filter((r) => (r.kind === 'read' || r.isolated) && reusable(r, ctx.cwd))
+        scoped && (!e.parentToolCallId || turn.shot?.saved || e.parentToolCallId === turn.tabCall)
+          ? scope.before.filter(
+              (r) =>
+                ((r.kind === 'read' || r.isolated) && reusable(r, ctx.cwd)) ||
+                (s.goalLoop &&
+                  local.op === 'take_screenshot' &&
+                  r.kind === 'browser' &&
+                  r.page === local.args.pageId &&
+                  !!r.session &&
+                  r.session === localPages.get(r.page)?.session &&
+                  current(r, ctx.cwd)),
+            )
           : [];
       return;
     }

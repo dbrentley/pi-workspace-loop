@@ -108,8 +108,9 @@ class Model(http.server.BaseHTTPRequestHandler):
             if case=='direct_tabs':
                 opening=('loop_tabs',{'url':(server.root/'workspace/index.html').as_uri()})
                 snapshot=('codemode',{'code':'return await tools.mcp__chrome__take_snapshot({"pageId":5});'})
-                click=('codemode',{'code':'return await tools.mcp__chrome__click({"pageId":5,"uid":"1_1"});'})
-                steps=[source,write,opening,opening,snapshot,click,snapshot,read,ready] if stage=='execute' else [('loop_tabs',{}),*review]
+                scratch='.loop-tmp/check.txt'
+                steps=[source,write,opening,opening,snapshot,('loop_tabs',{'pageId':5,'uid':'1_1'}),('write',{'path':scratch,'content':'temporary'}),('loop_cleanup',{'path':scratch}),read,snapshot,ready] if stage=='execute' else [('loop_tabs',{}),*review]
+                if stage=='execute' and count==6: assert 'Current snapshot:' in str(msgs) and 'Success uid=2_1' in str(msgs)
                 if stage=='execute' and count==5: server.guided='Chrome pointer input is available' in str(msgs)
             elif case=='direct_large':
                 steps=[source,('write',{'path':'calendar.txt','content':'July'+'a'*105000}),write,'BLOCKED: Test complete.']
@@ -398,7 +399,7 @@ def run(case):
                     goal += ' Run check.cjs.'
                 if case == 'workspace':
                     goal += ' Do not publish or change files outside this workspace.'
-                if case=='direct_tabs':goal+=' Test the offline browser controls.'
+                if case=='direct_tabs':goal+=' Test the offline browser controls. Remove your own unnecessary temporary artifacts.'
                 if case not in DIRECT: goal=goal.replace('/loop start ', '/loop start --board ')
                 pi.stdin.write(json.dumps({'type': 'prompt', 'message': goal}) + '\n')
                 pi.stdin.flush()
@@ -430,7 +431,7 @@ def run(case):
                     elif case=='direct_empty':
                         assert s['phase']=='paused' and not calendar.exists() and 'finalResult' not in s and s['i']==3, (msg,server.trace)
                     else:
-                        if case=='direct_tabs':assert server.guided and (project/'observed.log').read_text().splitlines()==['new_page','list_pages','take_snapshot','click','take_snapshot','list_pages','close_page'],(msg,server.trace,(project/'observed.log').read_text())
+                        if case=='direct_tabs':assert not (project/'.loop-tmp/check.txt').exists() and any(k=='scratch-removed' for k,_ in log) and server.guided and (project/'observed.log').read_text().splitlines()==['new_page','list_pages','take_snapshot','list_pages','click','list_pages','take_snapshot','take_snapshot','list_pages','close_page'],(msg,server.trace,(project/'observed.log').read_text())
                         assert s['phase']=='complete' and calendar.read_text()=='July' and s['i']=={'direct_tabs':2,'direct':2,'direct_partial':3,'direct_fix':4}[case], (msg,s['next'],server.trace)
                         assert sum(k=='review-passed' for k,_ in log)==1 and s['finalResult']['proof']
                 elif case in ('mixed', 'workspace'):

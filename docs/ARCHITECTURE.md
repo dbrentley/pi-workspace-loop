@@ -1,4 +1,6 @@
-# Workspace Loop 4.0.1 — design contract
+# Workspace Loop 4.0.2 — design contract
+
+Managed input uses a live inventory check, one ordinary policy-gated Chrome child, another inventory check and a fresh snapshot. A click cannot preserve pre-click DOM proof. New measured transitions count as progress even if later actions invalidate their evidence. Scratch removal requires an explicit goal, a single-use creation record, unchanged identity and content, and a persisted intent. It does not infer ownership from old paths or chat.
 
 Large assistant tool requests are compacted before dropping whole batches: preserve tool name, call ID, target and genuine result, not the generated file body. Only provider input changes. Full replacement of an already touched file needs current read coverage. Scoped pointer guidance and one bounded redirect for a mistaken missing-tool report are advisory; they never issue or authorize an interaction.
 

@@ -9,6 +9,8 @@ export function pointerRoute(turn) {
     if (!page.session || page.task !== turn.task || !page.view || !page.labels?.size) continue;
     const tool = page.namespace + 'click';
     if (!turn.browserTools.includes(tool)) continue;
+    if (turn.tabs?.has(id))
+      return `Chrome pointer input is available on page ${id}. Use loop_tabs with pageId ${id} and the current uid to click and check the updated snapshot in one call.`;
     return `Chrome pointer input is available on page ${id}. Inspect the latest snapshot, choose the intended button's actual uid, then call ${tool} directly or use one codemode call: return await tools.${tool}({"pageId":${id},"uid":"REPLACE_WITH_CURRENT_UID"}); Take another snapshot to confirm the change. Do not use shell or JavaScript evaluation.`;
   }
 }
@@ -127,6 +129,15 @@ export function observeUI(s, t, turn, r, call, grant) {
   }
   history.states = [...history.states, key].slice(-32);
   if (r.uiStep || r.rows) turn.watch.batch.measured = true;
+  if (s.goalLoop && r.uiStep) {
+    const views = (history.views ??= []);
+    const stamp = hash(grant.version + ' ' + r.uiStep.view);
+    if (views.length < 64 && !views.includes(stamp)) {
+      views.push(stamp);
+      turn.newView = true;
+      turn.watch.batch.advanced = true;
+    }
+  }
 }
 
 // Carry only the cost of a demonstrably circular UI route. A successful

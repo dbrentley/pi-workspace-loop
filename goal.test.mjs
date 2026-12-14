@@ -15,6 +15,138 @@ import { guidance } from './progress.mjs';
 import { projectLoopContext } from './context.mjs';
 import { resultsText } from './results.mjs';
 import { tabTool, matchesTab } from './tabs.mjs';
+import { cleanupTool, cleanupRequested, rememberScratch } from './scratch.mjs';
+import { observeUI } from './ui-routes.mjs';
+test('scratch cleanup fails closed on legacy, changed, unowned, linked or unjournaled files', async (t) => {
+  const { s, write, cwd } = fixture(t, 'Make an app. Remove your own unnecessary temporary artifacts.');
+  assert.ok(cleanupRequested(s));
+  assert.ok(!cleanupRequested({ ...s, goal: 'Do not remove your own temporary files.' }));
+  const turn = { cleanup: true, version: 0, seen: [] };
+  fs.mkdirSync(path.join(cwd, '.build'));
+  const p = '.build/run.txt';
+  write(p, 'old');
+  let save = true;
+  const tool = cleanupTool(
+    () => ({ s, turn }),
+    () => save,
+  );
+  const run = async (path) =>
+    (await tool.execute((turn.cleanupCall = 'clean'), { path }, null, null, { cwd })).content[0].text;
+  assert.match(await run(p), /Preserve/);
+  rememberScratch(s, p, cwd, version(p, cwd));
+  write(p, 'changed');
+  assert.match(await run(p), /Preserve/);
+  const q = '.build/check.txt';
+  write(q, 'ok');
+  rememberScratch(s, q, cwd, version(q, cwd));
+  fs.linkSync(path.join(cwd, q), path.join(cwd, 'duplicate'));
+  assert.match(await run(q), /Preserve/);
+  const r = '.build/new.txt';
+  write(r, 'new');
+  rememberScratch(s, r, cwd, version(r, cwd));
+  save = false;
+  assert.match(await run(r), /not confirmed/);
+  save = true;
+  assert.match(await run(r), /Preserve/);
+  assert.ok(fs.existsSync(path.join(cwd, r)));
+});
+test('Ada: distinct measured views survive loss of final receipts without granting proof or infinite retries', (t) => {
+  const { s, step } = fixture(t, 'Test an offline browser game.');
+  const task = s.workflow.tasks[0];
+  for (const label of ['Playing', 'Defeat', 'Restart', 'Restart']) {
+    const turn = { watch: { ui: true, batch: {} }, task: 'goal', version: 0, cutout: 'investigation' };
+    const page = {
+      version: 'file',
+      task: 'goal',
+      session: 'tab',
+      pendingStep: { task: 'goal', before: 'menu', mode: 'pointer', action: 'play' },
+    };
+    observeUI(
+      s,
+      task,
+      turn,
+      { kind: 'browser', interacted: true, body: `uid=1_1 button "${label}"` },
+      { op: 'take_snapshot' },
+      page,
+    );
+    step('Changed screen.', [], turn);
+    assert.equal(s.phase, 'active');
+    assert.equal(s.evidence.length, 0);
+  }
+  step('Same screen.', [], { cutout: 'investigation' });
+  assert.equal(s.phase, 'paused');
+});
+test('managed controls confirm ownership and return a fresh snapshot; malformed actions never close or replay', async (t) => {
+  const { cwd, s, write } = fixture(t);
+  write('app.html', '<button>Play</button>');
+  const url = pathToFileURL(path.join(cwd, 'app.html')).href,
+    ns = 'mcp__chrome__',
+    session = 'local';
+  const grant = {
+    session,
+    task: 'goal',
+    file: 'app.html',
+    namespace: ns,
+    version: version('app.html', cwd),
+    view: 'menu',
+    labels: new Map([['1_2', 'play']]),
+  };
+  const turn = {
+    task: 'goal',
+    version: 0,
+    tabs: new Map([[3, { url, ns, session, context: 'mine' }]]),
+    localPages: new Map([[3, grant]]),
+  };
+  const tool = tabTool(() => ({ turn, s }));
+  let row = `3: ${url} isolatedContext=mine`,
+    calls = [];
+  const ctx = {
+    cwd,
+    tools: ['list_pages', 'click', 'take_snapshot', 'close_page'].map((k) => ({ name: ns + k })),
+    async executeTool(name) {
+      calls.push(name.slice(ns.length));
+      return {
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: name.endsWith('list_pages')
+                ? '1: about:blank\n' + row
+                : name.endsWith('click')
+                  ? 'Clicked'
+                  : 'Wave 1',
+            },
+          ],
+        },
+      };
+    },
+  };
+  const run = async (args) =>
+    (await tool.execute((turn.tabCall = 'id'), args, null, null, ctx)).content[0].text;
+  assert.match(await run({ pageId: 3, uid: '1_2' }), /Wave 1/);
+  assert.deepEqual(calls, ['list_pages', 'click', 'list_pages', 'take_snapshot']);
+  calls = [];
+  await run({ pageId: 3, uid: '1_9' });
+  await run({ uid: '1_2' });
+  await run({ pageId: 3, uid: '1_2', key: 'a' });
+  row = row.replace('mine', 'other');
+  await run({ pageId: 3, uid: '1_2' });
+  assert.ok(calls.every((x) => x === 'list_pages'));
+  assert.equal(turn.tabs.size, 1);
+});
+test('direct creative goals separate subjective taste from demonstrated behavior in work and review', (t) => {
+  const { s, step, read } = fixture(t, 'Create a beautiful calendar.txt.');
+  s.workflow.tasks[0].touched = ['calendar.txt'];
+  const proof = [read('calendar.txt')];
+  step('Proved beautiful.\nREADY', proof);
+  assert.equal(s.workflow.stage, 'execute');
+  step('July checked. Beauty is subjective.\nREADY', proof);
+  assert.equal(s.workflow.stage, 'audit');
+  step('Beautiful.\nVERIFIED', proof);
+  assert.notEqual(s.phase, 'complete');
+  step('July confirmed. Beauty is subjective.\nVERIFIED', proof);
+  assert.equal(s.phase, 'complete');
+});
 for (const confirmed of [true, false])
   test(`50 repeated opens stay bounded even when Chrome omits isolation metadata (confirmed=${confirmed})`, async (t) => {
     const { cwd, s, write } = fixture(t);

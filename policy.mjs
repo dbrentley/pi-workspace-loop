@@ -193,7 +193,9 @@ export function policy(s, e, ctx, turn, tools) {
     return {
       detour: 'workspace',
       reason:
-        'Workspace-only request. Skip cleanup and opaque commands. Use built-in tools, a direct isolated node tests/file.cjs if available, or a fresh workspace browser page. Do not retry this method.',
+        turn.cleanup && name === 'bash' && /\b(?:rm|unlink|rmdir)\b/.test(input.command)
+          ? 'No shell deletion. Use loop_cleanup {} to list eligible scratch files. Preserve and disclose all others. Continue functional work.'
+          : 'Workspace-only request. Skip cleanup and opaque commands. Use built-in tools, a direct isolated node tests/file.cjs if available, or a fresh workspace browser page. Do not retry this method.',
     };
   const activation = active && workload(s, active);
   // A read-only annotation must not exempt an obvious start from preflight

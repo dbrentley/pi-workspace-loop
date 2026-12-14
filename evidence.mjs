@@ -708,8 +708,32 @@ function bindCriteria(criteria, hits) {
 export function verifyLegacy(s, hits, seen, cwd) {
   for (const c of outputs(s.goal, cwd)) requireCriterion(c, hits, seen, cwd, 'Final audit');
 }
+// Creative direction is reviewed, not a machine-verifiable assertion.
+// Never waive an explicit request for a human test or approval.
+export function reviewTaste(s, t, criteria, summary) {
+  if (
+    !s.goalLoop ||
+    !criteria.some((c) => c.kind === 'subjective') ||
+    !/\b(create|build|design|develop|implement|make|improve|finish)\b/i.test(s.goal) ||
+    /\b(?:approval|sign.off|user testing|human (?:testing|feedback|review|playtest)|survey|prove|demonstrate that)\b/i.test(
+      s.goal,
+    ) ||
+    t.criteria?.some((c) => c.kind === 'subjective')
+  )
+    return criteria;
+  if (
+    !/\b(?:subjective|personal (?:taste|preference)|matter of taste|not (?:human[- ]tested|playtested)|(?:fun|appeal|enjoyment) (?:is )?(?:unverified|not verified))\b/i.test(
+      summary,
+    ) ||
+    /\b(?:not|isn't) subjective\b/i.test(summary)
+  )
+    throw Error(
+      'Separate measured results from taste. Give a critical assessment and explicitly state that personal appeal is subjective.',
+    );
+  return criteria.filter((c) => c.kind !== 'subjective');
+}
 export function verifyTask(s, t, hits, seen, cwd, summary = '') {
-  const criteria = criteriaFor(s, t, cwd);
+  const criteria = reviewTaste(s, t, criteriaFor(s, t, cwd), summary);
   const scope = [
     t.outcome,
     t.requirement,
