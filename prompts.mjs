@@ -87,6 +87,11 @@ export function iterationPrompt(s, turn, cwd) {
     if (turn.capture)
       prompt +=
         '\nPrefer loop_capture alone with {"pageId":N,"scene":"build"} (choose a short label for the actual view). It selects an unused PNG path automatically. Read its returned path, not a guessed filename. Do not recreate a capture just to match a suggested filename.';
+    if (browser && turn.browserTools?.length)
+      prompt +=
+        '\nBrowser controls: ' +
+        turn.browserTools.join(', ') +
+        '. Use a fresh snapshot and its current button UID for pointer clicks, then confirm on a new snapshot. In codemode use one literal return await tools.<name>({...}); No evaluate_script or shell is needed for button controls.';
     if (browser && turn.localPages?.size) {
       const pages = [...turn.localPages]
         .filter(([, p]) => p.task === turn.task && p.file && version(p.file, cwd) === p.version)

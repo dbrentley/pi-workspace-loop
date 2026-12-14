@@ -1,4 +1,6 @@
-# Workspace Loop 4.0.0 — design contract
+# Workspace Loop 4.0.1 — design contract
+
+Large assistant tool requests are compacted before dropping whole batches: preserve tool name, call ID, target and genuine result, not the generated file body. Only provider input changes. Full replacement of an already touched file needs current read coverage. Scoped pointer guidance and one bounded redirect for a mistaken missing-tool report are advisory; they never issue or authorize an interaction.
 
 **One goal in, one audited result out.** Follow an actionable specification. For an idea, choose reversible defaults and produce something worth reacting to. `/loop design` ends at a reviewed document. Neither a plan nor a green task board is delivery.
 

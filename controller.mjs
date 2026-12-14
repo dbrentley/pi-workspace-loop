@@ -86,7 +86,7 @@ export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
 import { tabName, tabTool, tabLimit } from './tabs.mjs';
 import { prepareGoal, missingSources, rememberSource } from './goal.mjs';
-const controllerVersion = '4.0.0';
+const controllerVersion = '4.0.1';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -339,6 +339,10 @@ export function registerLoop(pi, openStore = store) {
       if (task && !inspectFirst && !s.reportRepair && !webMode(s) && !s.design) {
         const checks = criteriaFor(s, task, ctx.cwd);
         turn.watch.ui = checks.some((c) => ['browser', 'screenshot', 'pixels'].includes(c.kind));
+        if (turn.watch.ui)
+          turn.browserTools = chrome.filter((name) =>
+            /^mcp__chrome(?:_devtools)?__(click|press_key)$/.test(name),
+          );
         turn.activation = checks.find((c) => c.kind === 'running');
         if (turn.activation) Object.assign(turn, statusRoutes(pi.getAllTools(), task, turn.version));
       }
@@ -555,6 +559,7 @@ export function registerLoop(pi, openStore = store) {
       return;
     }
     const tabOp = browserCall(e);
+    if (['click', 'press_key'].includes(tabOp?.op)) turn.inputAttempted = true;
     if (tabOp?.op === 'close_page')
       return { block: true, reason: 'Never close an arbitrary tab. Use loop_tabs {} only for managed tabs.' };
     if (tabOp?.op === 'new_page' && !managedChild) {

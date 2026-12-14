@@ -124,6 +124,36 @@ function compactSnapshots(group, pages, remember) {
   const text = out.join('\n');
   return text.length + 200 < body.length ? [assistant, { ...m, content: [{ type: 'text', text }] }] : group;
 }
+// The expensive part of a write is the assistant request, not its tiny
+// result. Keep the pairing and real outcome rather than making a successful
+// save disappear. This projection is never the journal or an executable call.
+function compactRequest(group, limit) {
+  const [assistant, ...results] = group;
+  if (!results.length || !Array.isArray(assistant.content) || JSON.stringify(assistant).length <= limit)
+    return group;
+  const content = assistant.content
+    .filter((c) => c.type !== 'thinking')
+    .map((c) => {
+      if (c.type === 'text' && c.text.length > 1600)
+        return { ...c, text: c.text.slice(0, 800) + '\n[Earlier prose omitted]\n' + c.text.slice(-600) };
+      if (
+        c.type !== 'toolCall' ||
+        !['write', 'edit'].includes(c.name) ||
+        !c.arguments ||
+        JSON.stringify(c.arguments).length < 1800
+      )
+        return c;
+      const { path } = c.arguments;
+      const note =
+        '[Payload omitted from context. Check the paired result. Read the current file before continuing; prefer targeted edits.]';
+      return {
+        ...c,
+        arguments:
+          c.name === 'write' ? { path, content: note } : { path, edits: [{ oldText: note, newText: note }] },
+      };
+    });
+  return [{ ...assistant, content }, ...results];
+}
 function bounded(messages, budget) {
   // Keep or drop a complete assistant/tool batch. Never leave an orphan result.
   const groups = [];
@@ -149,6 +179,7 @@ function bounded(messages, budget) {
       snapshots.clear();
     } else {
       const remember = [];
+      group = compactRequest(group, Math.min(12000, Math.floor(left / 2)));
       group = compactReads(group, later, remember);
       group = compactSnapshots(group, snapshots, remember);
       let image;

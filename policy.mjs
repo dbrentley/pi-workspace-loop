@@ -7,7 +7,7 @@ import { designGate } from './design.mjs';
 import { flowGate, inspectAllowed } from './workflow.mjs';
 import { isolateTest, searchOnly } from './heal.mjs';
 import { invocation } from './execution.mjs';
-import { criteriaFor, invocationId } from './evidence.mjs';
+import { criteriaFor, invocationId, covers, version } from './evidence.mjs';
 import { workload, boundWorkload, boundProgress, checkedStart } from './workload.mjs';
 import { browserCall, localBrowserAllowed, newWorkspaceFile, shotTargets } from './local-checks.mjs';
 import { probeCall, probeRestricted, visualChecks } from './visual.mjs';
@@ -49,6 +49,10 @@ export function policy(s, e, ctx, turn, tools) {
   const active =
     s.workflow?.stage === 'execute' &&
     s.workflow.tasks.find((t) => t.id === (turn.task || s.workflow.active));
+  if (name === 'write' && p && active?.touched?.includes(p) && version(p, cwd) && !covers(seen, p, cwd))
+    return block(
+      `You already changed ${p}. Do not start over. Read the relevant current lines and use edit. A full replacement requires a complete current read first.`,
+    );
   const probe = workspacePage && probeCall(local);
   if (
     probe &&
@@ -62,7 +66,7 @@ export function policy(s, e, ctx, turn, tools) {
   const browserLookup =
     offline &&
     ((name === 'tool_search' && /\b(?:browser|chrome)\b|mcp__chrome/i.test(input?.query || '')) ||
-      (codeObservation(e)?.discovery && /mcp__chrome/.test(input.code))) &&
+      (codeObservation(e)?.discovery && /mcp__chrome|\bchrome\b/i.test(input.code))) &&
     criteriaFor(s, offline, cwd).some((c) => ['browser', 'screenshot', 'pixels'].includes(c.kind));
   if (
     offline &&

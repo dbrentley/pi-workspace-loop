@@ -16,6 +16,7 @@ import {
 import { observe } from './verification.mjs';
 import { localPath } from './execution.mjs';
 import { visualBank } from './visual-bank.mjs';
+import { pointerRoute } from './ui-routes.mjs';
 import { sourcesFor } from './workflow.mjs';
 
 export function startGoal(s, cwd, explicit = []) {
@@ -172,6 +173,23 @@ export function settleGoal(s, turn, cwd) {
     proof: s.evidence.map((p) => p.id),
   });
   if (blocked) {
+    // Correct a mistaken capability claim once. Never retry an attempted
+    // interaction, widen permissions, or convert this advice into proof.
+    const route = pointerRoute(turn);
+    if (
+      !audit &&
+      route &&
+      !g.inputRedirect &&
+      !turn.inputAttempted &&
+      /\b(click|pointer|mouse)\b/i.test(blocked[1]) &&
+      /\b(capability|tool|available|access|unavailable)\b/i.test(blocked[1]) &&
+      !/permission|authoriz|approval|denied|forbid|credential/i.test(blocked[1])
+    ) {
+      g.inputRedirect = true;
+      s.next = route;
+      record(s, 'input-route', {});
+      return;
+    }
     s.next = blocked[1].slice(0, 800);
     return halt(s, 'paused', s.next);
   }

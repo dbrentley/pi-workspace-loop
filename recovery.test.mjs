@@ -340,6 +340,9 @@ test('new direct checks and changed artifacts release focus; a new command spell
   batch(f, 10, [['write', { path: 'app.txt', content: 'July' }, 'wrote']]);
   assert.equal(f.s.activity.changes, 0);
   assert.match(advice(f, prompt), /change approach/i);
+  // A no-op still touched the file. A second full write requires readback.
+  assert.match(f.call('write', { path: 'app.txt', content: 'July!' }).gate.reason, /already changed/);
+  f.tool('read', { path: 'app.txt' }, 'July');
   const { event, gate } = f.call('write', { path: 'app.txt', content: 'July!' });
   assert.ok(!gate);
   f.emit('message_end', {

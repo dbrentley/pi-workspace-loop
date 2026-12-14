@@ -3,7 +3,7 @@
 import { hash, record } from './ledger.mjs';
 import { localPath, invocation, testRunner } from './execution.mjs';
 import { version } from './evidence.mjs';
-import { chargeRoute } from './ui-routes.mjs';
+import { chargeRoute, pointerRoute } from './ui-routes.mjs';
 
 // Consecutive dispatches on the same task share bounded digests, not tool
 // results. No older receipt, pressure fence or permission crosses this path.
@@ -265,6 +265,8 @@ export function guidance(s, turn) {
   if (!turn || turn.proposal || turn.version !== (s.goalVersion || 0)) return;
   const { stats, timeout, staleEdit, batch } = turn.watch;
   const hints = [];
+  const route = pointerRoute(turn);
+  if (route && !turn.inputAttempted && !turn.cutout) hints.push(route);
   if (batch.failedControl)
     hints.push(
       'The control did not respond. Changing the page ID or UID does not change this target. Inspect focus or overlays and switch controls.',

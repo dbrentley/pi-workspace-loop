@@ -10,6 +10,16 @@ Give Pi a goal once. It works on the actual deliverable, checks the result and r
 
 Use one command at a time. `/loop design` ends with a reviewed specification, not an implementation.
 
+## Example: implement a sprint ticket
+
+Start Pi in the project repository and replace `<TICKET_URL>` with the direct HTTPS link to the work item:
+
+```text
+/loop start Implement <TICKET_URL>. Read the ticket and its acceptance criteria. Follow the repository's existing architecture, conventions, and AGENTS.md instructions. Make the smallest complete change that satisfies the requirements. Add or update appropriate automated tests, run relevant existing tests, and review the final diff against the original ticket. Do not introduce unrelated changes, commit, push, deploy, or modify the sprint board.
+```
+
+For private boards, sign in first using the Chrome session Pi can access through Chrome DevTools. GitHub issues and pull requests can also be read through an authenticated `gh` CLI. Do not put credentials in the URL or prompt.
+
 ## Install or update
 
 Requires Node 22.13+ and Pi with streaming input, `turn_end` and `agent_settled`. Install once:
@@ -24,7 +34,7 @@ To update, pause any active run, exit Pi and run:
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.0.0; validator: 4.0.0`. Updating doesn't resume anything. Don't load two copies of the extension.
+Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.0.1; validator: 4.0.1`. Updating doesn't resume anything. Don't load two copies of the extension.
 
 **Existing checkpoints keep their workflow.** `/loop resume` preserves the board, proof and unresolved effects of older runs. It does not convert unfinished work to success or silently drop requirements. A new workspace goal uses direct mode by default. `/loop stop` ends a run permanently; do not use it just to update.
 
@@ -32,6 +42,7 @@ Start a fresh Pi session in the original workspace. `/loop status` should show `
 
 - Pi reads referenced requirements, inspects existing work and chooses its own approach. For an idea, it can make reversible design choices. Supplied specifications and constraints take priority. Planning is optional.
 - Pi works in ordinary turns. The loop keeps recent findings and tool observations automatically. Pi doesn't have to generate a board, submit progress JSON or copy receipt IDs.
+- Large writes and edits keep their file path and actual tool result in a compact context projection. To replace a file it has already changed in the current work item, Pi must first read the current version in full. Targeted edits remain available.
 - When Pi reports readiness, the controller checks observed evidence. A separate read-only turn gets the request and inspection targets, not the previous verdict. A concrete review gap goes back for correction. Only a supported review completes the goal.
 - A failed attempt isn't completion. Repeated identical observations trigger a change of approach and eventually a pause, rather than a fixed number of turns for the goal. There is no default elapsed-time or iteration limit. Keep Pi running; this isn't a daemon.
 

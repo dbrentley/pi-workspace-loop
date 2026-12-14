@@ -107,9 +107,16 @@ class Model(http.server.BaseHTTPRequestHandler):
             assert 'Loop receipt ' not in str(msgs) and 'loop_checkpoint' not in {t['function']['name'] for t in request.get('tools', [])}
             if case=='direct_tabs':
                 opening=('loop_tabs',{'url':(server.root/'workspace/index.html').as_uri()})
-                steps=[source,opening,opening,write,read,ready] if stage=='execute' else [('loop_tabs',{}),*review]
+                snapshot=('codemode',{'code':'return await tools.mcp__chrome__take_snapshot({"pageId":5});'})
+                click=('codemode',{'code':'return await tools.mcp__chrome__click({"pageId":5,"uid":"1_1"});'})
+                steps=[source,write,opening,opening,snapshot,click,snapshot,read,ready] if stage=='execute' else [('loop_tabs',{}),*review]
+                if stage=='execute' and count==5: server.guided='Chrome pointer input is available' in str(msgs)
+            elif case=='direct_large':
+                steps=[source,('write',{'path':'calendar.txt','content':'July'+'a'*105000}),write,'BLOCKED: Test complete.']
+                if count==2: server.compact='Payload omitted' in str(msgs) and 'Successfully wrote' in str(msgs) and 'a'*50000 not in str(msgs)
+                if count==3: server.protected='already changed' in str(msgs)
             elif case=='direct_fix':
-                steps={1:[source,('write',{'path':'calendar.txt','content':'May'}),read,ready],2:[source,read,'Wrong month; must be July.\nFIX'],3:work,4:review}.get(i,[])
+                steps={1:[source,('write',{'path':'calendar.txt','content':'May'}),read,ready],2:[source,read,'Wrong month; must be July.\nFIX'],3:[read,*work],4:review}.get(i,[])
             elif case=='direct_empty': steps=['No checks.\nREADY']
             elif case=='direct_partial':steps={1:[source,'Inspected the rule. Next write the calendar.'],2:[write,read,ready],3:review}.get(i,[])
             else:steps=work if stage=='execute' else review
@@ -391,6 +398,7 @@ def run(case):
                     goal += ' Run check.cjs.'
                 if case == 'workspace':
                     goal += ' Do not publish or change files outside this workspace.'
+                if case=='direct_tabs':goal+=' Test the offline browser controls.'
                 if case not in DIRECT: goal=goal.replace('/loop start ', '/loop start --board ')
                 pi.stdin.write(json.dumps({'type': 'prompt', 'message': goal}) + '\n')
                 pi.stdin.flush()
@@ -417,10 +425,12 @@ def run(case):
                 calendar = project / 'calendar.txt'
                 if case in DIRECT:
                     assert s.get('goalLoop') and not any(k in ('planned','verified') for k,_ in log)
-                    if case=='direct_empty':
+                    if case=='direct_large':
+                        assert s['phase']=='paused' and s['i']==1 and calendar.stat().st_size==105004 and server.compact and server.protected, (msg,server.trace)
+                    elif case=='direct_empty':
                         assert s['phase']=='paused' and not calendar.exists() and 'finalResult' not in s and s['i']==3, (msg,server.trace)
                     else:
-                        if case=='direct_tabs':assert (project/'observed.log').read_text().splitlines()==['new_page','list_pages','list_pages','close_page'],(msg,server.trace,(project/'observed.log').read_text())
+                        if case=='direct_tabs':assert server.guided and (project/'observed.log').read_text().splitlines()==['new_page','list_pages','take_snapshot','click','take_snapshot','list_pages','close_page'],(msg,server.trace,(project/'observed.log').read_text())
                         assert s['phase']=='complete' and calendar.read_text()=='July' and s['i']=={'direct_tabs':2,'direct':2,'direct_partial':3,'direct_fix':4}[case], (msg,s['next'],server.trace)
                         assert sum(k=='review-passed' for k,_ in log)==1 and s['finalResult']['proof']
                 elif case in ('mixed', 'workspace'):
@@ -531,7 +541,7 @@ def run(case):
                 server.shutdown()
 
 
-DIRECT=('direct_tabs','direct','direct_partial','direct_fix','direct_empty')
+DIRECT=('direct_large','direct_tabs','direct','direct_partial','direct_fix','direct_empty')
 if __name__ == '__main__':
     for name in [*DIRECT,*NATIVE, 'steer', 'absent', 'partial', 'mandatory', 'transport', 'redirect', 'detour']:
         run(name)

@@ -2,6 +2,16 @@
 // and name only to retire failed tactics, never to authorize or replay them.
 import { hash, record } from './ledger.mjs';
 
+// Route advice only. No clicks, guessed UIDs, automatic replay, or JS.
+export function pointerRoute(turn) {
+  if (!turn.browserTools?.length || turn.inspectFirst || turn.investigating) return;
+  for (const [id, page] of turn.localPages || []) {
+    if (!page.session || page.task !== turn.task || !page.view || !page.labels?.size) continue;
+    const tool = page.namespace + 'click';
+    if (!turn.browserTools.includes(tool)) continue;
+    return `Chrome pointer input is available on page ${id}. Inspect the latest snapshot, choose the intended button's actual uid, then call ${tool} directly or use one codemode call: return await tools.${tool}({"pageId":${id},"uid":"REPLACE_WITH_CURRENT_UID"}); Take another snapshot to confirm the change. Do not use shell or JavaScript evaluation.`;
+  }
+}
 export const changeTarget =
   'This control failed to become interactable on repeated attempts. Do not reopen the page to retry that target. Inspect overlays, use a different visible equivalent or supported keyboard navigation, then check the result. Never assume the previous action succeeded.';
 

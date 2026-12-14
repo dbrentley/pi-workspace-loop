@@ -10,6 +10,8 @@ import { receipt, halt } from './core.mjs';
 import { settleTurn } from './settlement.mjs';
 import { goalPrompt, missingSources, rememberSource, prepareGoal } from './goal.mjs';
 import { policy } from './policy.mjs';
+import { version } from './evidence.mjs';
+import { guidance } from './progress.mjs';
 import { projectLoopContext } from './context.mjs';
 import { resultsText } from './results.mjs';
 import { tabTool, matchesTab } from './tabs.mjs';
@@ -67,6 +69,99 @@ function fixture(t, goal = 'Create calendar.txt containing "July" from RULES.md.
   }
   return { s, cwd, read, write, step };
 }
+test('Ada: oversized writes and edits retain tool identity, outcome and path without leaking payloads or changing the session', (t) => {
+  const { s } = fixture(t);
+  const tag = `[pi-loop ${s.id} 1]`;
+  for (const name of ['write', 'edit'])
+    for (const failed of [true, false]) {
+      const big = 'payload'.repeat(18000);
+      const path = 'index.html';
+      const original = [
+        { role: 'user', content: tag },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'x'.repeat(60000) },
+            { type: 'text', text: 'Build a tower game.' },
+            {
+              type: 'toolCall',
+              id: 'old',
+              name,
+              arguments:
+                name === 'write'
+                  ? { path, content: big }
+                  : { path, edits: [{ oldText: 'abc', newText: big }] },
+            },
+          ],
+        },
+        {
+          role: 'toolResult',
+          toolName: name,
+          toolCallId: 'old',
+          isError: failed,
+          content: [{ type: 'text', text: failed ? 'Failed to save' : 'Saved index.html' }],
+        },
+      ];
+      const copy = structuredClone(original);
+      const out = projectLoopContext(original, s, tag, 48000, true).messages;
+      assert.equal(out.length, 3);
+      assert.equal(out[1].content.at(-1).arguments.path, path);
+      assert.equal(out[1].content.at(-1).id, 'old');
+      assert.deepEqual(out[2], original[2]);
+      assert.deepEqual(original, copy);
+      assert.ok(JSON.stringify(out).length < 4000);
+      assert.match(JSON.stringify(out), /omitted/);
+    }
+});
+test('Ada: a blind replacement of an already changed file needs a current read, not just an earlier version', (t) => {
+  const { s, cwd, write, read } = fixture(t);
+  s.workflow.tasks[0].touched = ['calendar.txt'];
+  const turn = { task: 'goal', localPages: new Map(), pages: new Map(), seen: [] };
+  const gate = () =>
+    policy(s, { toolName: 'write', input: { path: 'calendar.txt', content: 'updated' } }, { cwd }, turn, []);
+  assert.match(gate().reason, /already changed/);
+  turn.seen = [read('calendar.txt')];
+  assert.ok(!gate().reason);
+  write('calendar.txt', 'different');
+  assert.match(gate().reason, /already changed/);
+});
+test('Ada: scoped browser discovery and a visible button route survive a mistaken capability blocker once', (t) => {
+  const { s, cwd, write, step } = fixture(
+    t,
+    'Test offline browser controls. Do not change files outside this workspace.',
+  );
+  write('index.html', '<button>Auto</button>');
+  const grant = {
+    task: 'goal',
+    namespace: 'mcp__chrome__',
+    session: 'fresh',
+    file: 'index.html',
+    version: version('index.html', cwd),
+    view: 'x',
+    labels: new Map([['1_11', 'auto']]),
+  };
+  const extra = {
+    version: 0,
+    task: 'goal',
+    localPages: new Map([[2, grant]]),
+    pages: new Map(),
+    watch: { ui: true, batch: {}, stats: { mode: 'work' } },
+    seen: [],
+    browserTools: ['mcp__chrome__click'],
+  };
+  const gate = (code) => policy(s, { toolName: 'codemode', input: { code } }, { cwd }, extra, []);
+  assert.ok(!gate('return await api("chrome click element by uid")').reason);
+  assert.ok(gate('return await api("other service")').reason);
+  assert.ok(gate('return await tools.mcp__chrome__evaluate_script({pageId:2,function:"()=>1"})').reason);
+  assert.match(guidance(s, extra), /mcp__chrome__click/);
+  const msg =
+    'Could not use JS.\nBLOCKED: Need a pointer-click or JS-evaluate capability on the managed Chrome tab to engage autopilot.';
+  step(msg, [], extra);
+  assert.equal(s.phase, 'active');
+  assert.match(s.next, /click/);
+  step(msg, [], extra);
+  assert.equal(s.phase, 'paused');
+});
 test('direct default: no protocol or planning round, independent current review and no implementation history in review context', (t) => {
   const { s, cwd, read, step } = fixture(t);
   const work = goalPrompt(s, {}, cwd);
