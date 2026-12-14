@@ -281,7 +281,7 @@ const words = (v) =>
           'from',
         ].includes(x),
     ) || [];
-function relevant(task, r) {
+export function relevant(task, r) {
   const terms = new Set(words(task));
   return words((r.subject || '') + ' ' + r.body).some((x) => terms.has(x));
 }

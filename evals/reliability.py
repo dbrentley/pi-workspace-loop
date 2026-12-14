@@ -37,13 +37,16 @@ export default function(pi) {
 UI_FIXTURE = '''
 import {appendFileSync,writeFileSync} from 'node:fs';
 export default function(pi) {
-  let clicked=false,confirmed=false;
-  for (const op of ['new_page','click','take_snapshot','list_console_messages','take_screenshot','evaluate_script']) {
+  let clicked=false,confirmed=false,tab='';
+  for (const op of ['new_page','list_pages','close_page','click','take_snapshot','list_console_messages','take_screenshot','evaluate_script']) {
     pi.registerTool({name:'mcp__chrome__'+op,label:op,description:'Test only: '+op,
-      parameters:{type:'object',properties:{url:{type:'string'},pageId:{type:'number'},uid:{type:'string'},filePath:{type:'string'},function:{type:'string'}}},
+      parameters:{type:'object',properties:{url:{type:'string'},isolatedContext:{type:'string'},pageId:{type:'number'},uid:{type:'string'},filePath:{type:'string'},function:{type:'string'}}},
       annotations:{readOnlyHint:op==='take_snapshot'||op==='list_console_messages'},
       async execute(_,a) {
         appendFileSync('observed.log',op+'\\n');
+        if(op==='new_page'&&a.isolatedContext)tab='5: Example ('+a.url+') [selected] isolatedContext='+a.isolatedContext;
+        if(op==='close_page'&&a.pageId===5)tab='';
+        if(op==='list_pages'||op==='close_page'||(op==='new_page'&&tab))return {content:[{type:'text',text:'## Pages\\n1: https://user.example/\\n'+tab}],details:{}};
         if(op==='click' && a.pageId===5 && a.uid==='1_1') clicked=true;
         if(op==='click' && clicked && a.uid==='2_1') confirmed=true;
         if(op==='take_screenshot') writeFileSync(a.filePath,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC', 'base64'));
@@ -94,7 +97,25 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"error":{"message":"Service unavailable"}}')
             return
-        if case in NATIVE:
+        if case in DIRECT:
+            source=('read',{'path':'RULES.md'})
+            read=('read',{'path':'calendar.txt'})
+            write=('write',{'path':'calendar.txt','content':'July'})
+            ready='Calendar saved and checked.\nREADY'
+            review=[source,read,'Confirmed July against the source.\nVERIFIED']
+            work=[source,write,read,ready]
+            assert 'Loop receipt ' not in str(msgs) and 'loop_checkpoint' not in {t['function']['name'] for t in request.get('tools', [])}
+            if case=='direct_tabs':
+                opening=('loop_tabs',{'url':(server.root/'workspace/index.html').as_uri()})
+                steps=[source,opening,opening,write,read,ready] if stage=='execute' else [('loop_tabs',{}),*review]
+            elif case=='direct_fix':
+                steps={1:[source,('write',{'path':'calendar.txt','content':'May'}),read,ready],2:[source,read,'Wrong month; must be July.\nFIX'],3:work,4:review}.get(i,[])
+            elif case=='direct_empty': steps=['No checks.\nREADY']
+            elif case=='direct_partial':steps={1:[source,'Inspected the rule. Next write the calendar.'],2:[write,read,ready],3:review}.get(i,[])
+            else:steps=work if stage=='execute' else review
+            step=steps[count] if count<len(steps) else 'BLOCKED: Unexpected dispatch'
+            server.trace.append((i,stage,count))
+        elif case in NATIVE:
             # Exercise the actual Pi tool registry, validator and early termination,
             # not the text-report compatibility path. A failed proposal must not
             # dispatch a new iteration or require another workspace operation.
@@ -325,7 +346,7 @@ def run(case):
         project.mkdir()
         cfg.mkdir()
         (project / 'RULES.md').write_text(RULE)
-        if case in ('worker','local_ui','visual','journey','identity_gap'):
+        if case in ('worker','local_ui','visual','journey','identity_gap','direct_tabs'):
             (root / 'fixture.mjs').write_text(WORKER_FIXTURE if case in ('worker','identity_gap') else UI_FIXTURE)
             (project / 'index.html').write_text('<button>Play</button>')
         if case == 'lookup':
@@ -343,8 +364,8 @@ def run(case):
         cli = ['node', os.environ['PI_TEST_CLI']] if 'PI_TEST_CLI' in os.environ else ['pi']
         command = cli + ['--agent-dir', str(cfg), '--offline', '--no-mcp', '--no-skills', '--no-context-files',
                          '--no-session', '--mode', 'rpc', '--provider', 'fixture', '--model', 'fixture',
-                         *([] if case in NATIVE else ['--tools', 'read,bash,write']), '-e', str(EXTENSION)]
-        if case in ('worker','local_ui','visual','journey','identity_gap'):
+                         *([] if case in NATIVE or case=='direct_tabs' else ['--tools', 'read,bash,write']), '-e', str(EXTENSION)]
+        if case in ('worker','local_ui','visual','journey','identity_gap','direct_tabs'):
             command += ['--tools', '+codemode', '-e', str(root / 'fixture.mjs')]
         env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PI_SKIP_VERSION_CHECK='1')
         with subprocess.Popen(command, cwd=project, env=env, text=True, encoding='utf-8',
@@ -370,6 +391,7 @@ def run(case):
                     goal += ' Run check.cjs.'
                 if case == 'workspace':
                     goal += ' Do not publish or change files outside this workspace.'
+                if case not in DIRECT: goal=goal.replace('/loop start ', '/loop start --board ')
                 pi.stdin.write(json.dumps({'type': 'prompt', 'message': goal}) + '\n')
                 pi.stdin.flush()
                 deadline = time.monotonic() + 45
@@ -393,7 +415,15 @@ def run(case):
                     raise RuntimeError('No terminal status')
                 s, log = state(root)
                 calendar = project / 'calendar.txt'
-                if case in ('mixed', 'workspace'):
+                if case in DIRECT:
+                    assert s.get('goalLoop') and not any(k in ('planned','verified') for k,_ in log)
+                    if case=='direct_empty':
+                        assert s['phase']=='paused' and not calendar.exists() and 'finalResult' not in s and s['i']==3, (msg,server.trace)
+                    else:
+                        if case=='direct_tabs':assert (project/'observed.log').read_text().splitlines()==['new_page','list_pages','list_pages','close_page'],(msg,server.trace,(project/'observed.log').read_text())
+                        assert s['phase']=='complete' and calendar.read_text()=='July' and s['i']=={'direct_tabs':2,'direct':2,'direct_partial':3,'direct_fix':4}[case], (msg,s['next'],server.trace)
+                        assert sum(k=='review-passed' for k,_ in log)==1 and s['finalResult']['proof']
+                elif case in ('mixed', 'workspace'):
                     assert s['phase'] == 'complete' and calendar.read_text() == 'July', (msg, server.trace)
                     assert sum(k == 'verified' for k, _ in log) == 1
                     if case == 'mixed':
@@ -501,6 +531,7 @@ def run(case):
                 server.shutdown()
 
 
+DIRECT=('direct_tabs','direct','direct_partial','direct_fix','direct_empty')
 if __name__ == '__main__':
-    for name in [*NATIVE, 'steer', 'absent', 'partial', 'mandatory', 'transport', 'redirect', 'detour']:
+    for name in [*DIRECT,*NATIVE, 'steer', 'absent', 'partial', 'mandatory', 'transport', 'redirect', 'detour']:
         run(name)

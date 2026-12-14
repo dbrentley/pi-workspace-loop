@@ -114,7 +114,9 @@ export function handoffReceipts(s, turn) {
   if (s.phase !== 'active' || s.needsInspection || s.design || turn.version !== (s.goalVersion || 0)) return;
   const task = s.workflow?.tasks.find((t) => t.id === turn.task);
   const continuation =
-    turn.native && task?.state === 'doing' && task.remaining && s.workflow.active === turn.task;
+    (s.goalLoop || (turn.native && task?.remaining)) &&
+    task?.state === 'doing' &&
+    s.workflow.active === turn.task;
   if (!s.reportRepair && !continuation) return;
   const receipts = turn.seen.filter(
     (r) =>

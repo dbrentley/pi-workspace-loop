@@ -1,3 +1,4 @@
+import { settleGoal } from './goal.mjs';
 import { finish, halt } from './core.mjs';
 import { record } from './ledger.mjs';
 import { finishWorkflow, redirectDetour, deferExhausted } from './workflow.mjs';
@@ -36,6 +37,7 @@ export function settleTurn(s, turn, ctx) {
     s.needsInspection = unresolved(s) || turn.inspectFirst;
     if (s.pendingEffects?.opaque) s.interruptedOpaque = true;
     if (
+      !s.goalLoop &&
       failure.kind === 'truncation' &&
       !s.needsInspection &&
       !s.design &&
@@ -69,6 +71,10 @@ export function settleTurn(s, turn, ctx) {
     // A prerequisite changed mid-dispatch. Its work was journaled, but a stale
     // acceptance report cannot advance the new board or count as a stall.
     s.reportRepair = false;
+    return;
+  }
+  if (s.goalLoop) {
+    settleGoal(s, turn, cwd);
     return;
   }
   const before = s.actions,

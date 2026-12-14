@@ -53,6 +53,7 @@ import {
   failureOf,
   operationGuard,
   priorPageErrors,
+  replayReason,
   prepareRecovery,
   recoverable,
   bindLegacyGuards,
@@ -83,7 +84,9 @@ import {
 } from './supervisor.mjs';
 export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
-const controllerVersion = '3.0.9';
+import { tabName, tabTool, tabLimit } from './tabs.mjs';
+import { prepareGoal, missingSources, rememberSource } from './goal.mjs';
+const controllerVersion = '4.0.0';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -98,9 +101,12 @@ export function registerLoop(pi, openStore = store) {
     draining = false,
     epoch = 0;
   let turn, cache, diagnostic, priorWork;
+  const tabs = new Map(),
+    unmanaged = new Set();
   const pages = new Map(),
     localPages = new Map(),
     interactions = new Set();
+  pi.registerTool?.(tabTool(() => ({ s, turn })));
   pi.registerTool?.(captureTool(() => ({ s, turn })));
   pi.registerTool?.(pixelTool(() => ({ s, turn })));
   pi.registerTool?.(checkpointTool(() => ({ s, turn, ctx })));
@@ -141,7 +147,7 @@ export function registerLoop(pi, openStore = store) {
       [
         status(s),
         activityLine(s),
-        s?.workflow && boardStatus(s.workflow),
+        s?.goalLoop ? 'Mode: direct goal / ' + s.workflow.stage : s?.workflow && boardStatus(s.workflow),
         s?.usage && 'Run: ' + usageLine(s.usage),
       ]
         .filter(Boolean)
@@ -150,7 +156,7 @@ export function registerLoop(pi, openStore = store) {
     if (s?.phase === 'complete')
       message =
         goalCard(s, ctx.cwd) +
-        '\nTask summaries and evidence: /loop results' +
+        (s.goalLoop ? '\nEvidence: /loop results' : '\nTask summaries and evidence: /loop results') +
         (full ? '\n\n' + detail() : '');
     else if (s?.phase === 'paused') {
       const canRecover =
@@ -165,7 +171,9 @@ export function registerLoop(pi, openStore = store) {
         '\nVerified results: /loop results' +
         (full
           ? '\n\n--- Debug details ---\n' + detail()
-          : '\nFull goal, task board and receipts: /loop status');
+          : s.goalLoop
+            ? '\nFull goal and evidence: /loop status'
+            : '\nFull goal, task board and receipts: /loop status');
     } else message = detail();
     notify(
       message + `\nWorkspace: ${ctx.cwd}\nController: ${controllerVersion}; validator: ${coreVersion}`,
@@ -183,6 +191,14 @@ export function registerLoop(pi, openStore = store) {
     diagnostic = undefined;
     priorWork = undefined;
     localPages.clear();
+    if (tabs.size)
+      notify(
+        `Loop ended with ${tabs.size} browser tab(s) not confirmed closed. Check Chrome manually.`,
+        'warning',
+      );
+    tabs.clear();
+    unmanaged.clear();
+    visualAccess(tabName, false);
     visualAccess(pixelName, false);
     visualAccess(captureName, false);
     reporting(false);
@@ -250,7 +266,8 @@ export function registerLoop(pi, openStore = store) {
       if (s.phase !== 'active') return finishDispatch();
       const inspectFirst = !!s.needsInspection || unresolved(s);
       if (inspectFirst) s.keepOnResume = !!(!s.design && !webMode(s) && s.pendingEffects?.paths?.length);
-      if (s.workflow) {
+      if (s.goalLoop) prepareGoal(s, ctx.cwd);
+      else if (s.workflow) {
         if (inspectFirst) selectTask(s.workflow);
         else scheduleTask(s);
       }
@@ -259,7 +276,8 @@ export function registerLoop(pi, openStore = store) {
         task: s.workflow?.active,
         offline: offlineTask(s),
         native: reporting(
-          !!s.workflow &&
+          !s.goalLoop &&
+            !!s.workflow &&
             !s.design &&
             !webMode(s) &&
             !s.pendingEffects?.opaque &&
@@ -283,10 +301,26 @@ export function registerLoop(pi, openStore = store) {
       cache = undefined;
       watchWork(s, turn, priorWork);
       const task = s.workflow?.tasks.find((t) => t.id === turn.task);
-      turn.visual = !!(task && turn.native && !inspectFirst && visualChecks(task).length);
+      const chrome = pi.getAllTools?.().map((v) => v.name) || [];
+      const managed =
+        !s.design &&
+        !s.reportRepair &&
+        !s.baselineTurn &&
+        !webMode(s) &&
+        ['execute', 'audit'].includes(s.workflow?.stage) &&
+        !inspectFirst &&
+        ['mcp__chrome__', 'mcp__chrome_devtools__'].some((ns) =>
+          ['new_page', 'list_pages', 'close_page'].every((op) => chrome.includes(ns + op)),
+        );
+      if (visualAccess(tabName, !!managed)) {
+        turn.tabs = tabs;
+        turn.unmanaged = unmanaged;
+      }
+      const visualEnabled = turn.native || s.goalLoop;
+      turn.visual = !!(task && visualEnabled && !inspectFirst && visualChecks(task).length);
       const shot =
         task &&
-        turn.native &&
+        visualEnabled &&
         !inspectFirst &&
         !s.reportRepair &&
         visualChecks(task).find((c) => c.kind === 'screenshot' && !c.existing);
@@ -295,7 +329,7 @@ export function registerLoop(pi, openStore = store) {
         pixelName,
         !!(
           task &&
-          turn.native &&
+          visualEnabled &&
           !inspectFirst &&
           !s.reportRepair &&
           !probeRestricted(s, task) &&
@@ -406,7 +440,8 @@ export function registerLoop(pi, openStore = store) {
     const hint = inRun && guidance(s, turn);
     // After steering, intake and audit must not re-import superseded chat either.
     const work =
-      turn?.offline || (turn && (turn.task || s.goalVersion) && !webMode(s) && !turn.investigating);
+      turn?.offline ||
+      (turn && (turn.task || s.goalVersion || s.goalLoop) && !webMode(s) && !turn.investigating);
     const budget = contextBudget(ctx, s);
     const projection = projectLoopContext(
       e.messages,
@@ -487,6 +522,54 @@ export function registerLoop(pi, openStore = store) {
       };
     if (turn.proposal || (turn.cutout && e.toolName !== checkpointName))
       return { block: true, terminate: true, reason: 'Work session closed. Await settlement.' };
+    if (e.toolName === tabName) {
+      if (
+        !turn.tabs ||
+        !e.toolCallId ||
+        e.parentToolCallId ||
+        turn.batchSize > 1 ||
+        turn.batchCalls ||
+        turn.tabCall ||
+        turn.inspectFirst
+      )
+        return { block: true, reason: 'Use loop_tabs alone during normal work.' };
+      turn.tabCall = e.toolCallId;
+      return;
+    }
+    const child = turn.tabChild;
+    const managedChild =
+      child &&
+      e.parentToolCallId === child.parent &&
+      e.toolName === child.name &&
+      JSON.stringify(e.input) === JSON.stringify(child.input);
+    if (child && e.parentToolCallId === child.parent && !managedChild)
+      return { block: true, reason: 'Unexpected tab operation.' };
+    if (managedChild && !e.toolName.endsWith('__new_page')) {
+      const close = e.toolName.endsWith('__close_page');
+      const denied = replayReason(s, e, ctx.cwd, false, !close);
+      if (denied) return { block: true, reason: denied };
+      if (close) {
+        journal(s, e.toolName, e.input, ctx.cwd, turn.seen, e.toolCallId, operationGuard(e, ctx.cwd));
+        if (!persist()) return { block: true, terminate: true, reason: 'Could not save tab close intent.' };
+      }
+      return;
+    }
+    const tabOp = browserCall(e);
+    if (tabOp?.op === 'close_page')
+      return { block: true, reason: 'Never close an arbitrary tab. Use loop_tabs {} only for managed tabs.' };
+    if (tabOp?.op === 'new_page' && !managedChild) {
+      if (s.goalLoop && turn.tabs && typeof tabOp.args.url === 'string' && tabOp.args.url.startsWith('file:'))
+        return {
+          block: true,
+          reason: 'Open workspace HTML with loop_tabs {url} so it can be reused and released safely.',
+        };
+      if (!unmanaged.has(e.parentToolCallId) && unmanaged.size + tabs.size >= tabLimit)
+        return {
+          block: true,
+          reason:
+            'Loop tab limit reached. Reuse an existing page. Only managed tabs can be released with loop_tabs {}.',
+        };
+    }
     if (e.toolName === captureName) {
       if (
         !turn.capture ||
@@ -534,7 +617,17 @@ export function registerLoop(pi, openStore = store) {
       const attempted = codeObservation(e, available)?.name || e.toolName;
       turn.refreshTools = turn.refreshTools.filter((name) => name !== attempted);
     }
-    const decision = policy(s, e, ctx, turn, available);
+    const decision = policy(
+      s,
+      managedChild ? { ...e, input: { url: e.input.url } } : e,
+      ctx,
+      turn,
+      available,
+    );
+    if (s.goalLoop && decision.mutating && !decision.reason) {
+      const missing = missingSources(s, turn.seen, ctx.cwd);
+      if (missing.length) decision.reason = 'Read the required sources first: ' + missing.join(', ');
+    }
     const route = decision.scoped && clickRoute(turn, browserCall(e));
     if (route && !decision.reason) {
       const task = s.workflow.tasks.find((t) => t.id === turn.task);
@@ -556,6 +649,10 @@ export function registerLoop(pi, openStore = store) {
       }
       return { block: true, reason: decision.reason };
     }
+    // Count a literal wrapper and its Chrome child once, before opening.
+    // Reserve unknown outcomes too: a lost reply may still have opened a tab.
+    if (tabOp?.op === 'new_page' && !managedChild && !unmanaged.has(e.parentToolCallId))
+      unmanaged.add(e.toolCallId || randomUUID());
     if (decision.discovery) return;
     const repeated = turn.task && !turn.inspectFirst && repeatedRead(turn, e, ctx.cwd);
     if (repeated) {
@@ -668,7 +765,19 @@ export function registerLoop(pi, openStore = store) {
     }
     const { toolName: name, input } = e,
       local = browserCall(e);
-    if (name === checkpointName || name === pixelName || name === captureName) return;
+    if (name === checkpointName || name === pixelName || name === captureName || name === tabName) return;
+    if (turn.tabChild?.parent && turn.tabChild.parent === e.parentToolCallId && name === turn.tabChild.name) {
+      if (local?.op === 'list_pages') return;
+      if (local?.op === 'new_page') local.args = { url: input.url };
+      if (local?.op === 'close_page') {
+        opaqueResult(s, e);
+        localPages.delete(input.pageId);
+        pages.delete(input.pageId);
+        interactions.delete(input.pageId);
+        persist();
+        return;
+      }
+    }
     // A successful code-mode wrapper can contain a failed browser child.
     // Trust only the child for interaction state when both hooks fired.
     if (local && name === local.name && e.parentToolCallId)
@@ -932,8 +1041,9 @@ export function registerLoop(pi, openStore = store) {
       observeUI(s, active, turn, r, local, file);
       noteObservation(turn, r);
       turn.seen.push(r);
+      if (s.goalLoop) rememberSource(s, turn.seen, r, ctx.cwd);
     }
-    if (!webMode(s) && !s.design)
+    if (!s.goalLoop && !webMode(s) && !s.design)
       return {
         content: [
           ...e.content,
@@ -1029,7 +1139,7 @@ export function registerLoop(pi, openStore = store) {
   });
   pi.registerCommand('loop', {
     description:
-      'start [--web-only] [--iterations=N] [--minutes=M] GOAL | design [--from=FILE] IDEA | status | results | history | pause | resume [--until-done] [clarification] | stop',
+      'start [--web-only|--board] [--iterations=N] [--minutes=M] GOAL | design [--from=FILE] IDEA | status | results | history | pause | resume [--until-done] [clarification] | stop',
     handler: async (args, c) => {
       ctx = c;
       const [, cmd = '', text = ''] = args.trim().match(/^(\S+)(?:\s+([\s\S]*))?$/) || [];

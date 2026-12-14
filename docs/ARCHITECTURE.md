@@ -1,6 +1,17 @@
-# Workspace Loop 3.0.9 — design contract
+# Workspace Loop 4.0.0 — design contract
 
 **One goal in, one audited result out.** Follow an actionable specification. For an idea, choose reversible defaults and produce something worth reacting to. `/loop design` ends at a reviewed document. Neither a plan nor a green task board is delivery.
+
+## Default workspace path
+
+`commands.begin` selects `goal.mjs` for new local goals. Only a checkpoint with `goalLoop` takes this path. No migration guesses whether an old board can be discarded. The internal `goal` subject is a compatibility adapter for policy, typed checks and the evidence ledger. It is not a generated ticket: it has no scheduler, dependencies, per-task review or model-authored acceptance contract. Steering rebuilds the projection from effective operator instructions, not past assistant summaries.
+
+1. Work in plain Pi turns. `goalPrompt` includes the request, recognized sources and checks, up to three short progress notes and the next step. `loop_checkpoint` is inactive. Normal prose continues; `BLOCKED: …` identifies an external need. Only an explicit last-line `READY` requests review. Identical observations trigger redirection and eventually pause; distinct productive turns have no default limit.
+2. `settleTurn` first handles failures, supersession, interruption and outstanding effects. `settleGoal` then derives proof from actual current tool results. Versioned source reads gate mutation. Execution and readback are not interchangeable. Isolated checks and current reads may be retained within the same work phase, not into review. A quoted report or the contents of a prior note cannot manufacture proof.
+3. A fresh context receives the request and evidence targets, not the implementation verdict. The ordinary audit gate prevents implementation. `FIX` returns specific findings to work; `VERIFIED` requires fresh inspections and unchanged evidence. This is contextual independence, not an independent provider. Natural language is not a formal specification: checks cover recognized criteria and the reviewer still needs engineering judgment.
+4. `tabs.mjs` reserves up to three managed or recognized unmanaged opens in memory. `loop_tabs` opens only local workspace HTML via Pi child validation and a random isolated Chrome context. Release is a model tool call, not a background hook. A live listing must confirm the same page, URL and context; ambiguous opens retain capacity, and a close is journaled before execution. No ownership is restored from disk. The last tab and unowned tabs are not closed. Browser changes between list and close, missing tools, user interruption and third-party popups cannot be fully controlled.
+
+The following board-specific sections describe the retained `--board`, web/source and historical checkpoint paths. Shared operation, storage, authorization and recovery guarantees apply to both paths.
 
 ## Who owns what
 

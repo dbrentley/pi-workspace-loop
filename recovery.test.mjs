@@ -1136,11 +1136,11 @@ test('Ada 144/148: a reused page number is not the identity of a failed click', 
   });
   await f.cmd('resume');
   f.enter();
-  for (const pageId of [4, 5, 6, 7]) f.page(pageId, `${pageId}_89`, 'Play');
+  for (const pageId of [4, 5, 6]) f.page(pageId, `${pageId}_89`, 'Play');
+  assert.match(f.call('mcp__chrome__new_page', { url: 'file:///fourth.html' }).gate.reason, /tab limit/);
   assert.ok(f.call(name, { pageId: 4, uid: 'old' }).gate?.block);
   assert.ok(f.call(name, { pageId: 6, uid: '6_89' }).gate?.block);
   f.tool('read', { path: 'index.html' }, 'UI');
-  assert.ok(f.call(name, { pageId: 7, uid: '7_89' }).gate?.block);
   const input = { pageId: 4, uid: '4_89' };
   const { event, gate } = f.call('codemode', {
     code: `return await tools.${name}(${JSON.stringify(input)});`,
@@ -1156,6 +1156,17 @@ test('Ada 144/148: a reused page number is not the identity of a failed click', 
   f.tool(name, { pageId: 5, uid: '5_89' }, 'Clicked');
   assert.notEqual(f.s.pendingEffects.operations.at(-1).session, ops[0].session);
   assert.equal(f.s.quarantine.journal.operations.length, 3);
+});
+
+test('an explicit no-replay fingerprint on a fresh tab remains binding below the tab cap', async (t) => {
+  const name = 'mcp__chrome__click';
+  const other = uiRun(t, (s, cwd) => {
+    s.doNotReplay = [operationGuard({ toolName: name, input: { pageId: 7, uid: '7_89' } }, cwd).fingerprint];
+  });
+  await other.cmd('resume');
+  other.enter();
+  other.page(7, '7_89', 'Play');
+  assert.ok(other.call(name, { pageId: 7, uid: '7_89' }).gate?.block);
 });
 
 test('Ada 154: a measured Play transition at three stalls resets stagnation, not verification', async (t) => {

@@ -1,0 +1,147 @@
+// Ephemeral capabilities only. A page number (or even a matching URL) is not
+// enough: require a live match to a controller-created isolated context.
+import { randomUUID } from 'node:crypto';
+import { localBrowserAllowed } from './local-checks.mjs';
+import { version } from './evidence.mjs';
+export const tabName = 'loop_tabs',
+  tabLimit = 3;
+const reply = (text) => ({ content: [{ type: 'text', text }], details: {} });
+function inventory(result) {
+  const lines = result?.content?.flatMap((x) => (x.type === 'text' ? x.text.split(/\r?\n/) : [])) || [];
+  const rows = new Map();
+  for (const line of lines) {
+    const m = /^\s*(\d+):\s+(.+)$/.exec(line);
+    if (!m) continue;
+    const id = Number(m[1]);
+    if (rows.has(id)) return;
+    rows.set(id, m[2]);
+  }
+  return rows.size ? rows : undefined;
+}
+export function matchesTab(row, tab) {
+  const suffix = ' isolatedContext=' + tab.context;
+  if (!row?.endsWith(suffix)) return false;
+  const target = row.slice(0, -suffix.length).replace(/ \[selected\]$/, '');
+  return target === tab.url || target.endsWith(' (' + tab.url + ')');
+}
+export function tabTool(active) {
+  return {
+    name: tabName,
+    label: 'Manage loop tabs',
+    description:
+      'Open or reuse a local workspace HTML tab with {url}. Call with {} to release only confirmed loop tabs when done. Use alone.',
+    defaultActive: false,
+    exposure: 'model-only',
+    executionMode: 'sequential',
+    parameters: {
+      type: 'object',
+      properties: { url: { type: 'string', minLength: 1 } },
+      additionalProperties: false,
+    },
+    async execute(id, { url }, signal, _update, ctx) {
+      const { s, turn } = active();
+      const valid = () =>
+        turn &&
+        turn === active().turn &&
+        turn.tabCall === id &&
+        !!id &&
+        turn.version === (active().s?.goalVersion || 0) &&
+        !signal?.aborted &&
+        !turn.cutout &&
+        !turn.inspectFirst;
+      if (!valid()) return reply('No active tab request.');
+      const tabs = turn.tabs;
+      async function call(name, input) {
+        if (!valid() || !ctx.tools.some((t) => t.name === name)) return;
+        turn.tabChild = { name, input: { ...input }, parent: id };
+        try {
+          const out = await ctx.executeTool(name, input, { signal });
+          if (!out.isError && valid()) return inventory(out.result);
+        } finally {
+          delete turn.tabChild;
+        }
+      }
+      try {
+        if (url !== undefined) {
+          if (
+            s.workflow.stage !== 'execute' ||
+            !localBrowserAllowed({ op: 'new_page', args: { url } }, turn.localPages, ctx.cwd)
+          )
+            return reply('Use a workspace file URL during implementation.');
+          for (const [pageId, t] of tabs) {
+            const p = turn.localPages.get(pageId);
+            if (
+              t.url === url &&
+              p?.session &&
+              p.session === t.session &&
+              version(p.file, ctx.cwd) === p.version
+            ) {
+              const rows = await call(t.ns + 'list_pages', {});
+              if (matchesTab(rows?.get(pageId), t))
+                return reply(`Reuse pageId ${pageId}. Take a fresh snapshot.`);
+            }
+          }
+          if (tabs.size + (turn.unmanaged?.size || 0) >= tabLimit)
+            return reply('Three tab limit reached. Reuse a current page or release with loop_tabs {}.');
+          const ns = ['mcp__chrome_devtools__', 'mcp__chrome__'].find((prefix) =>
+            ['new_page', 'list_pages', 'close_page'].every((op) =>
+              ctx.tools.some((t) => t.name === prefix + op),
+            ),
+          );
+          if (!ns) return reply('Chrome new_page, list_pages and close_page are needed for managed tabs.');
+          const context = 'loop-' + randomUUID();
+          const tab = { url, context, ns };
+          // Reserve before opening. An ambiguous result never frees capacity for a
+          // flood of retries, nor gives us authority to close an unidentified tab.
+          tabs.set(context, tab);
+          const previous = new Map(turn.localPages);
+          const rows = await call(ns + 'new_page', { url, isolatedContext: context });
+          const matches = [...(rows || [])].filter(([, row]) => matchesTab(row, tab));
+          const pageId = matches.length === 1 ? matches[0][0] : null;
+          const grant = turn.localPages.get(pageId);
+          if (!pageId || !grant?.session || previous.has(pageId) || tabs.has(pageId)) {
+            // A malformed response may have looked like an ordinary selected
+            // tab to the browser adapter. Do not leave that provisional grant.
+            for (const [key, page] of turn.localPages)
+              if (previous.get(key) !== page) turn.localPages.delete(key);
+            return reply('Open not confirmed in an isolated context. No automatic close.');
+          }
+          tabs.delete(context);
+          tabs.set(pageId, { ...tab, session: grant.session });
+          return reply(`Opened pageId ${pageId}. Reuse it for this file.`);
+        }
+        if (/\b(?:do not|don't|never) close\b[^.;\n]{0,48}\b(?:tabs?|pages?|browser)\b/i.test(s.goal || ''))
+          return reply('The operator prohibited tab closure.');
+        turn.cleanupAttempted = true;
+        let closed = 0;
+        for (const [pageId, t] of tabs) {
+          if (!Number.isSafeInteger(pageId) || !valid() || turn.localPages.get(pageId)?.session !== t.session)
+            continue;
+          const rows = await call(t.ns + 'list_pages', {});
+          if (!rows) continue;
+          if (!rows.has(pageId)) {
+            tabs.delete(pageId);
+            turn.localPages.delete(pageId);
+            continue;
+          }
+          if (
+            rows.size < 2 ||
+            !matchesTab(rows.get(pageId), t) ||
+            turn.localPages.get(pageId)?.session !== t.session
+          )
+            continue;
+          const after = await call(t.ns + 'close_page', { pageId });
+          if (after && !after.has(pageId)) {
+            tabs.delete(pageId);
+            closed++;
+          }
+        }
+        return reply(
+          `Closed ${closed} loop tabs. ${tabs.size} unconfirmed or retained; never close these manually on behalf of the loop.`,
+        );
+      } finally {
+        delete turn.tabCall;
+      }
+    },
+  };
+}

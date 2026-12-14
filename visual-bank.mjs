@@ -6,7 +6,7 @@ import { visualChecks, probeRestricted } from './visual.mjs';
 function active(s, turn) {
   const f = s.workflow;
   if (
-    !turn.native ||
+    (!turn.native && !s.goalLoop) ||
     turn.inspectFirst ||
     turn.investigating ||
     s.needsInspection ||

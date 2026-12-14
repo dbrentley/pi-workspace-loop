@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
  watch(p);events=[];control_sent=False
  try:
   goal={'quarantine':'Repair the offline fixture from README.md','heal':'Repair the offline fixture from README.md','idea': 'Make something worth watching from README.md','coverage':'Verify GUIDE and that helper.mjs succeeds','prerequisite':'Read GUIDE'}.get(CASE,'Create SETUP.md from README.md and verify every local path it references.')
-  command('/loop design --from=README.md Make a game worth watching' if CASE.startswith('design') else '/loop start '+('--iterations=1 ' if CASE=='limit' else '')+goal);end=time.monotonic()+40
+  command('/loop design --from=README.md Make a game worth watching' if CASE.startswith('design') else '/loop start '+('--board ' if (pathlib.Path(os.environ.get('PI_EVAL_EXTENSION', ROOT/'index.ts')).parent/'goal.mjs').exists() else '')+('--iterations=1 ' if CASE=='limit' else '')+goal);end=time.monotonic()+40
   while time.monotonic()<end:
    try: event=json.loads(q.get(timeout=1))
    except queue.Empty:

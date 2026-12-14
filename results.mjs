@@ -104,12 +104,30 @@ export function goalCard(s, cwd) {
       proof,
       cwd,
     ) +
-    (tasks.length ? '\nVerified tasks: ' + tasks.length : '') +
+    (tasks.length && !s.goalLoop ? '\nVerified tasks: ' + tasks.length : '') +
     (s.usage ? '\nRun: ' + usageLine(s.usage) : '')
   );
 }
 export function resultsText(s, cwd) {
   if (!s) return 'No workspace loop.';
+  if (s.goalLoop) {
+    if (s.phase === 'complete') return goalCard(s, cwd);
+    return [
+      s.phase + ': ' + s.goal,
+      activityLine(s),
+      ...s.goalLoop.notes,
+      proofCard(
+        'Observations (not goal completion)',
+        '',
+        s.workflow.tasks[0].proof.length ? s.workflow.tasks[0].proof : s.evidence,
+        cwd,
+      ),
+      s.reason,
+      'Next: ' + s.next,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
   const cards = (s.workflow?.tasks || [])
     .filter((t) => t.state === 'verified')
     .map((t) =>

@@ -1,3 +1,4 @@
+import { startGoal } from './goal.mjs';
 import { start, resume, userText } from './core.mjs';
 import { newDesign, designSources, referencedSources } from './design.mjs';
 import { initWorkflow, resumeWorkflow } from './workflow.mjs';
@@ -29,11 +30,17 @@ export function checkpointView(s) {
 }
 
 export function begin(cmd, text, cwd, rev) {
+  let board = false;
   let n = null,
     m = null,
     webOnly = false;
   const sources = [];
   while (text.startsWith('--')) {
+    if (cmd === 'start' && /^--board(?:\s|$)/.test(text)) {
+      board = true;
+      text = text.slice(7).trimStart();
+      continue;
+    }
     const src = text.match(/^--from=(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+|$)/);
     if (src) {
       sources.push(src[1] || src[2] || src[3]);
@@ -61,7 +68,8 @@ export function begin(cmd, text, cwd, rev) {
   if (cmd === 'design') {
     next.design = newDesign(cwd, [...sources, ...referencedSources(text)]);
     next.next = 'Draft the specification, not the implementation.';
-  } else next.workflow = initWorkflow(next, cwd, sources);
+  } else if (board || webMode(next) || !startGoal(next, cwd, sources))
+    next.workflow = initWorkflow(next, cwd, sources);
   return next;
 }
 // Validate revisions against a copy. A bad source or invalid flag cannot partially
@@ -69,6 +77,16 @@ export function begin(cmd, text, cwd, rev) {
 export function revise(state, text, cwd, retryBlocked = false) {
   const note = userText(text, 'clarification'),
     s = structuredClone(state);
+  if (s.goalLoop) {
+    const original = s.workflow;
+    delete s.workflow; // Amend the request, never schedule a steering ticket.
+    amendGoal(s, note, cwd);
+    if (s.lastIntent === 'question') s.workflow = original;
+    else if (!startGoal(s, cwd, s.goalLoop.explicit))
+      throw Error('Use a local brief for this workspace run.');
+    retireIsolatedHold(s);
+    return s;
+  }
   amendGoal(s, note, cwd);
   if (s.lastIntent !== 'question') {
     const activeRefs = note
@@ -116,7 +134,10 @@ export function continueRun(state, text, cwd, history) {
     );
   restoreTrackerCascade(s, cwd, history);
   if (text) s = revise(s, text, cwd, true);
-  else resumeWorkflow(s, '', cwd);
+  else if (s.goalLoop) {
+    delete s.goalLoop.last;
+    s.next = 'Inspect current state and continue the remaining work.';
+  } else resumeWorkflow(s, '', cwd);
   retireIsolatedHold(s);
   refreshEvidence(s, cwd);
   for (const item of s.requirements || []) if (!item.versions || !current(item, cwd)) item.proof = null;

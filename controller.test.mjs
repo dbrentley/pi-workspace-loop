@@ -13,7 +13,7 @@ function fixture(t,initial=null){
  const db={get:()=>structuredClone(state),put:s=>{if(fail)throw Error('disk unavailable');state=structuredClone(s)},close(){}};
  const ctx={cwd:'.',isIdle:()=>true,hasPendingMessages:()=>false,abort:()=>aborts++,ui:{notify:m=>notices.push(m)}};
  const emit=(name,event={})=>hooks[name]?.(event,ctx);
- registerLoop({on:(n,h)=>hooks[n]=h,registerCommand:(_,c)=>handler=c.handler,sendUserMessage:m=>messages.push(m),getAllTools:()=>[]},()=>db);
+ registerLoop({on:(n,h)=>hooks[n]=h,registerCommand:(_,c)=>handler=(x,ctx)=>c.handler(x.replace(/^start /,'start --board '),ctx),sendUserMessage:m=>messages.push(m),getAllTools:()=>[]},()=>db);
  emit('session_start');t.after(()=>{fail=false;emit('session_shutdown')});
  return {emit,ctx,cmd:x=>handler(x,ctx),async execute(goal){await handler('start '+goal,ctx);await this.enter();this.endText(JSON.stringify({route:'specified',reason:'Behavior and check are specified',tasks:[{id:'T1',outcome:'Implement',requirement:goal,acceptance:'Inspect the result',dependsOn:[]}]}));await this.enter()},get state(){return state},get aborts(){return aborts},messages,notices,breakStore:()=>{fail=true},repairStore:()=>{fail=false},
  async enter(){const n=messages.length;for(let i=0;i<100&&messages.length===n;i++)await wait(10);assert.equal(messages.length,n+1);emit('before_agent_start',{prompt:messages.at(-1)})},

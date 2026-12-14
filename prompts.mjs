@@ -1,6 +1,7 @@
 import { status, clean } from './core.mjs';
 import { opaqueLabel } from './verification.mjs';
 import { designPrompt } from './design.mjs';
+import { goalPrompt } from './goal.mjs';
 import { flowPrompt } from './workflow.mjs';
 import { webMode, webPrompt } from './web.mjs';
 import { candidateLogs } from './local-checks.mjs';
@@ -26,8 +27,16 @@ export function iterationPrompt(s, turn, cwd) {
       prompt +=
         '\nSource requirements: ' +
         JSON.stringify(s.workflow.sources.map((v) => [v.ref, v.summary])).slice(0, 6000);
-  } else if (s.workflow) prompt = flowPrompt(s, webMode(s) ? webPrompt(s) : '', cwd, turn.native);
+  } else if (s.goalLoop) prompt = goalPrompt(s, turn, cwd);
+  else if (s.workflow) prompt = flowPrompt(s, webMode(s) ? webPrompt(s) : '', cwd, turn.native);
   else prompt = webMode(s) ? webPrompt(s) : legacyPrompt(s);
+  if (turn.tabs && !s.goalLoop) {
+    if (turn.tabs.size && s.workflow.stage === 'audit')
+      prompt += '\nRelease managed tabs with loop_tabs {} alone before review. Never close other tabs.';
+    else if (s.workflow.stage === 'execute')
+      prompt +=
+        '\nFor workspace HTML prefer loop_tabs {url} and reuse the returned pageId. Three tabs maximum. Release finished managed tabs with loop_tabs {} alone.';
+  }
   if (turn.refreshTools?.length)
     prompt +=
       '\nExplicit resume: refresh the relevant direct runner status ONCE before repeating any account checks: ' +
