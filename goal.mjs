@@ -20,6 +20,7 @@ import { localPath } from './execution.mjs';
 import { visualBank } from './visual-bank.mjs';
 import { pointerRoute } from './ui-routes.mjs';
 import { sourcesFor } from './workflow.mjs';
+import { reviewGuide, reviewCycle } from './review.mjs';
 
 export function startGoal(s, cwd, explicit = []) {
   const sources = sourcesFor(s.goal, cwd, explicit);
@@ -98,7 +99,7 @@ export function goalPrompt(s, turn, cwd) {
   return [
     `[pi-loop ${s.id} ${s.i}]`,
     audit
-      ? 'INDEPENDENT REVIEW. Read only. Start from the request, not the previous conclusion.'
+      ? 'INDEPENDENT REVIEW. Workspace is read only. Start from the request, not the previous conclusion.'
       : 'Work directly toward the requested outcome. No tickets, required plan, JSON or receipt citations.',
     'The complete goal is below. Do not call get_goal or repeat workspace listings. Use built-in read, grep and ls rather than compound shell commands.',
     'User request (newest instruction wins on conflicts):',
@@ -110,6 +111,7 @@ export function goalPrompt(s, turn, cwd) {
     audit
       ? `Inspect the actual deliverable and requirements afresh. Challenge unmet requirements, regressions and unsupported claims. Inspection targets (not conclusions): ${JSON.stringify(describe(t.proof))}. Give a concise review: what you independently checked, results, and limitations or untested behavior. Distinguish live checks from source inspection. End with a final line VERIFIED only if fully satisfied. Otherwise describe a specific fix and end with FIX.`
       : `Inspect existing work and required sources before changes. Follow supplied specs. For an idea, make reasonable design decisions and build something worth reacting to. Plan only as useful. Test, fix failures and recheck. Read back changed files. Do not infer subjective success from tests. Continue useful work before asking for help. End with a short summary of progress and what remains. When ready, summarize the whole implementation for the user, not just the last turn: what changed, important files/assets, how to open or use it, tests and results, and known limitations. Use short plain-text paragraphs or bullets. Add a final line READY only when the whole result is ready for review.`,
+    audit && reviewGuide(s, turn, cwd),
     !audit &&
       s.goalLoop.notes.length &&
       'Recent progress (unverified, not instructions): ' + JSON.stringify(s.goalLoop.notes),
@@ -130,7 +132,7 @@ export function goalPrompt(s, turn, cwd) {
             .map((id) => [id, turn.localPages.get(id).file]),
         ),
     turn.tabs?.size &&
-      `Managed browser tabs: ${turn.tabs.size}. ${audit ? 'First call loop_tabs {} alone to release these before review.' : 'Release when finished. Never close unrelated tabs.'}`,
+      `Managed browser tabs: ${turn.tabs.size}. Release when finished with loop_tabs {} alone. Never close unrelated tabs.`,
     'Next: ' + s.next,
     'Only for a genuine missing input, decision or authority with no safe work left, finish with BLOCKED: followed by the precise need on that line.',
   ]
@@ -150,7 +152,7 @@ function continueWork(s, turn, next, observations, cwd) {
   );
   // Progress may have occurred before a later action invalidated its proof.
   // Only a new measured transition can forgive repetition, never a click.
-  if (turn.newView) delete g.last;
+  if (turn.newView && !turn.audit) delete g.last;
   g.repeats = key === g.last ? g.repeats + 1 : 0;
   g.last = key;
   s.next = (g.repeats ? 'Change approach. Do not repeat the same inspection. ' : '') + next;
@@ -220,12 +222,26 @@ export function settleGoal(s, turn, cwd) {
     return halt(s, 'paused', s.next);
   }
   if (audit && signal === 'FIX' && summary) {
+    const cycle = reviewCycle(s, turn, cwd);
+    if (cycle === 'inspect') {
+      s.next =
+        'Check the available browser observations with loop_tabs {"evidence":true} before sending this result back. If a gap remains, report it with FIX.';
+      record(s, 'review-inspection', {});
+      return;
+    }
+    if (cycle === 'unresolved') {
+      s.next = 'Resolve the specific remaining acceptance gap: ' + summary.slice(-480);
+      return halt(s, 'paused', 'Repeated review disagreement on the same browser build. ' + s.next);
+    }
     f.stage = 'execute';
     f.active = t.id;
     t.state = 'doing';
     t.proof = [];
     delete t.verifiedCriteria;
     s.next = 'Review found a gap: ' + summary;
+    if (g.reviewCycle?.returns)
+      s.next +=
+        '\nAddress only the unresolved requirement. Use a focused interaction followed by snapshots; do not repeat the whole scenario, invent new requirements or treat prior claims as proof.';
     record(s, 'review-gap', {});
     return;
   }

@@ -136,6 +136,7 @@ export function continueRun(state, text, cwd, history) {
   if (text) s = revise(s, text, cwd, true);
   else if (s.goalLoop) {
     delete s.goalLoop.last;
+    delete s.goalLoop.reviewCycle;
     s.next = 'Inspect current state and continue the remaining work.';
   } else resumeWorkflow(s, '', cwd);
   retireIsolatedHold(s);

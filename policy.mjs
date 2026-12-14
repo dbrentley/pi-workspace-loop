@@ -15,9 +15,10 @@ import { codeObservation, replayReason } from './recovery.mjs';
 import { offlineTask } from './scope.mjs';
 import { isAbsolute } from 'node:path';
 import { workspaceOnly, workspaceOutput } from './boundary.mjs';
+import { reviewAllowed } from './review.mjs';
 
 export const builtinRead = (name) => ['read', 'grep', 'ls', 'find'].includes(name);
-export function policy(s, e, ctx, turn, tools) {
+export function policy(s, e, ctx, turn, tools, managedChild = false) {
   const { cwd } = ctx,
     { toolName: name, input } = e,
     p = localPath(input?.path, cwd);
@@ -141,9 +142,26 @@ export function policy(s, e, ctx, turn, tools) {
   if (s.baselineTurn && !builtinRead(name))
     return block('Recovery turn is inspection only. Read remaining pending files.');
   const query = wrappedRead?.name ? wrappedRead : name.startsWith('mcp__') && inspection && { name, input };
+  // Only exact child calls made by loop_tabs may exercise a reviewed local
+  // artifact. Never treat input or opening the document as read-only.
+  const reviewTab = local && turn.tabs?.get(local.args.pageId);
+  const reviewAction =
+    managedChild &&
+    workspacePage &&
+    local.name === name &&
+    !!turn.tabCall &&
+    turn.tabCall === e.parentToolCallId &&
+    (local.op === 'new_page'
+      ? reviewAllowed(s, turn, local.args.url, cwd)
+      : ['click', 'press_key'].includes(local.op) &&
+        reviewTab?.review &&
+        reviewTab.session === localPages.get(local.args.pageId)?.session &&
+        reviewAllowed(s, turn, reviewTab.url, cwd, true));
   const auditObservation =
     s.workflow?.stage === 'audit' &&
-    ((browserRead && local && (pages.has(local.args.pageId) || localPages.has(local.args.pageId))) ||
+    ((browserRead &&
+      local &&
+      (s.goalLoop ? workspacePage : pages.has(local.args.pageId) || localPages.has(local.args.pageId))) ||
       (query &&
         !destination &&
         !query.input.sourcePath &&
@@ -154,9 +172,14 @@ export function policy(s, e, ctx, turn, tools) {
             (check && boundWorkload(t, check)?.invocation === key) || boundProgress(t)?.invocation === key
           );
         })));
-  if (s.workflow && !auditObservation) {
+  if (s.workflow && !auditObservation && !reviewAction) {
     const reason = flowGate(s, { ...e, isolatedCheck: !!wrapper }, pages, cwd);
-    if (reason) return block(reason);
+    if (reason)
+      return block(
+        turn.reviewSubject
+          ? 'Review only. Use loop_tabs {"evidence":true} for recorded observations or loop_tabs on the approved local document. No server, direct navigation, scripts or edits.'
+          : reason,
+      );
   }
   if (s.design) {
     const reason = designGate(s, e, cwd, seen);
@@ -255,7 +278,14 @@ export function policy(s, e, ctx, turn, tools) {
     workspacePage &&
     (local.op === 'new_page' ? 'open' : grant?.version && (grant.session ? grant : 'fresh-page'));
   const replay =
-    replayReason(s, e, cwd, wrapper, inspection || localRead || browserRead || wrappedPage, fresh) ||
+    replayReason(
+      s,
+      e,
+      cwd,
+      wrapper,
+      !reviewAction && (inspection || localRead || browserRead || wrappedPage),
+      fresh,
+    ) ||
     (wrappedPage &&
       replayReason(s, { toolName: local.name, input: local.args }, cwd, false, localRead, fresh)) ||
     (wrappedRead?.name &&
@@ -303,7 +333,7 @@ export function policy(s, e, ctx, turn, tools) {
   }
   const capture = workspacePage && local.op === 'take_screenshot' && local.args.filePath;
   return {
-    mutating: !!capture || (!inspection && !browsing),
+    mutating: !!reviewAction || !!capture || (!inspection && !browsing),
     wrapper,
     call,
     localRead,

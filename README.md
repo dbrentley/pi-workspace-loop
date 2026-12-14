@@ -34,7 +34,7 @@ To update, pause any active run, exit Pi and run:
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.0.3; validator: 4.0.3`. Updating doesn't resume anything. Don't load two copies of the extension.
+Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.0.4; validator: 4.0.4`. Updating doesn't resume anything. Don't load two copies of the extension.
 
 **Existing checkpoints keep their workflow.** `/loop resume` preserves the board, proof and unresolved effects of older runs. It does not convert unfinished work to success or silently drop requirements. A new workspace goal uses direct mode by default. `/loop stop` ends a run permanently; do not use it just to update.
 
@@ -43,7 +43,7 @@ Start a fresh Pi session in the original workspace. `/loop status` should show `
 - Pi reads referenced requirements, inspects existing work and chooses its own approach. For an idea, it can make reversible design choices. Supplied specifications and constraints take priority. Planning is optional.
 - Pi works in ordinary turns. The loop keeps recent findings and tool observations automatically. Pi doesn't have to generate a board, submit progress JSON or copy receipt IDs.
 - Large writes and edits keep their file path and actual tool result in a compact context projection. To replace a file it has already changed in the current work item, Pi must first read the current version in full. Targeted edits remain available.
-- When Pi reports readiness, the controller checks observed evidence. A separate read-only turn gets the request and inspection targets, not the previous verdict. A concrete review gap goes back for correction. Only a supported review completes the goal.
+- When Pi reports readiness, the controller checks observed evidence. A separate review gets the request and inspection targets, not the previous verdict. The workspace stays read-only. Reviewers can inspect recorded Chrome observations and, when necessary, recheck the same verified local HTML in a separate isolated tab. A concrete review gap goes back for correction. Only a supported review completes the goal.
 - A failed attempt isn't completion. Repeated identical observations trigger a change of approach and eventually a pause, rather than a fixed number of turns for the goal. There is no default elapsed-time or iteration limit. Keep Pi running; this isn't a daemon.
 
 For explicit file references use `/loop start --from=SPEC.md …`. Optional limits: `--iterations=N`, `--minutes=M`. `/loop start --board …` selects the [older planning and ticket workflow](docs/BOARD.md). URL-based intake and `--web-only` retain their scoped source and citation paths. Web-only work cannot inspect local files.
@@ -75,6 +75,8 @@ For local HTML, the model can use `loop_tabs` when Chrome exposes `new_page`, `l
 `loop_tabs` uses Chrome MCP, not a second browser. `{pageId}` inspects a managed tab. `{pageId,uid}` clicks a unique current control and `{pageId,key}` presses a key. Both recheck ownership and return a fresh snapshot when possible. The agent must verify the resulting state; a successful click alone isn't a pass. For creative goals, explicitly separate the agent’s critique from verified behavior. Tests cannot certify enjoyment or replace requested human approval.
 
 When a direct goal explicitly asks to remove the agent’s own temporary files, `loop_cleanup {}` lists eligible scratch files. `loop_cleanup {path}` removes one unchanged file created by the loop directly under `.loop-tmp/` or `.build/`. No recursive deletion, old untracked files, linked files or arbitrary shell cleanup. Preserve and disclose legacy leftovers that lack ownership records.
+
+In direct review, `loop_tabs {"evidence":true}` shows bounded excerpts from the implementation’s observed UI sequence, not a new live test. These excerpts are in memory only. After restart the reviewer can still recheck an eligible, unchanged local document from current proof. Only a document with observed interaction can be exercised through managed review input. No general browser navigation, script evaluation, file output or server startup is granted. Chrome isolation separates browser state; it is not a network or OS sandbox.
 
 Cleanup checks the live page ID, URL, isolated context and in-memory session. It won't close the last page, pages it cannot identify, or tabs inherited after restart. An interrupted, redirected, failed or unsupported browser operation can leave a tab behind; check Chrome if the loop reports retained tabs. Unmanaged opens consume capacity but aren't automatically closed. This is not a browser-wide limit on popups, subprocesses or other extensions.
 

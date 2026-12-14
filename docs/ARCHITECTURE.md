@@ -1,4 +1,6 @@
-# Workspace Loop 4.0.3 — design contract
+# Workspace Loop 4.0.4 — design contract
+
+Direct reviews may inspect up to twelve in-memory excerpts from matching scoped local Chrome observations. Intermediate states are historical, not fresh proof, and the implementation verdict stays out of the review context. Exact HTML targets are derived only from the loaded document of a current, criterion-bound browser observation, not arbitrary files in its version map. Managed review input requires previous interaction, a fresh isolated review context, live ownership checks, normal policy, replay protection and journaling. Version-matched review reads can span review dispatches, never cross from implementation. Repeated returns on the same browser build are redirected to inspection and bounded without granting verification.
 
 The completion handoff combines the accepted implementation and independent review only after settlement. Direct-mode terminal summaries keep up to 6,000 characters each; working notes remain bounded separately. Current capture links use a display-only index of up to 24 saved screenshots bound to image and HTML content versions. This index never supplies verification or authorization.
 

@@ -62,6 +62,7 @@ import {
 import { begin, checkpointView, continueRun, revise } from './commands.mjs';
 import { iterationPrompt } from './prompts.mjs';
 import { policy } from './policy.mjs';
+import { rememberView, acceptedViews, reviewTargets } from './review.mjs';
 import { settleTurn } from './settlement.mjs';
 import { refreshEvidence, version, invocationId, current, criteriaFor } from './evidence.mjs';
 import { probeCall, probeRestricted, visualChecks, pixelTool, pixelName } from './visual.mjs';
@@ -90,7 +91,7 @@ export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
 import { tabName, tabTool, tabLimit } from './tabs.mjs';
 import { prepareGoal, missingSources, rememberSource } from './goal.mjs';
-const controllerVersion = '4.0.3';
+const controllerVersion = '4.0.4';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -306,8 +307,14 @@ export function registerLoop(pi, openStore = store) {
         last: '',
         failure: null,
       };
+      if (s.goalLoop && s.workflow.stage === 'audit' && !inspectFirst) {
+        turn.audit = true;
+        if (cache?.version === turn.version && cache.stage === 'audit') turn.reviewViews = cache.views;
+        if (reviewTargets(s, ctx.cwd).length) turn.reviewSubject = { id: turn.task };
+      }
       cache = undefined;
       watchWork(s, turn, priorWork);
+      if (turn.reviewSubject) turn.watch.ui = true;
       const task = s.workflow?.tasks.find((t) => t.id === turn.task);
       const chrome = pi.getAllTools?.().map((v) => v.name) || [];
       const managed =
@@ -667,6 +674,7 @@ export function registerLoop(pi, openStore = store) {
       ctx,
       turn,
       available,
+      !!managedChild,
     );
     if (s.goalLoop && decision.mutating && !decision.reason) {
       const missing = missingSources(s, turn.seen, ctx.cwd);
@@ -674,7 +682,7 @@ export function registerLoop(pi, openStore = store) {
     }
     const route = decision.scoped && clickRoute(turn, browserCall(e));
     if (route && !decision.reason) {
-      const task = s.workflow.tasks.find((t) => t.id === turn.task);
+      const task = s.workflow.tasks.find((t) => t.id === turn.task) || turn.reviewSubject;
       if (exhausted(task, turn, route)) Object.assign(decision, { reason: changeTarget, detour: 'control' });
       else if (e.toolName !== 'codemode') (turn.clicks ??= new Map()).set(e.toolCallId, route);
     }
@@ -710,6 +718,7 @@ export function registerLoop(pi, openStore = store) {
     turn.batchCalls++;
     if (decision.scoped && e.toolCallId && turn.batchSize <= 1) {
       const call = browserCall(e);
+      if (managedChild && call.op === 'new_page') call.args = { url: call.args.url };
       const key = JSON.stringify(call);
       if (['click', 'press_key', 'evaluate_script'].includes(call.op)) {
         const page = localPages.get(call.args.pageId);
@@ -911,7 +920,7 @@ export function registerLoop(pi, openStore = store) {
     }
     // Observe even mixed batches and failures, before any receipt-only early return.
     if (e.isError && e.parentToolCallId && turn.scoped?.child === e.toolCallId) turn.scoped.failed = true;
-    noteClick(s, active, turn, e, local);
+    noteClick(s, active || turn.reviewSubject, turn, e, local);
     const recorded = opaqueResult(s, e, confined);
     if (
       recorded &&
@@ -1009,7 +1018,7 @@ export function registerLoop(pi, openStore = store) {
     if (webMode(s) && name.startsWith(browser) && e.isError) turn.accessError = true;
     if ((webMode(s) || s.workflow) && name === browser + 'new_page') {
       recordPage(e, pages);
-      return;
+      if (!scoped || !turn.tabCall || e.parentToolCallId !== turn.tabCall) return;
     }
     if (!turn.batchMayMutate && name === 'read' && p) {
       if (missingRead(e)) turn.missing.add(p);
@@ -1156,7 +1165,15 @@ export function registerLoop(pi, openStore = store) {
       if (s.design) r.designOffset = input?.offset ?? 1;
       if (active && turn.activation && turn.version === (s.goalVersion || 0))
         profileReading(active, turn.activation, r, turn.version);
-      observeUI(s, active, turn, r, local, file);
+      observeUI(s, active || turn.reviewSubject, turn, r, local, file);
+      if (
+        s.goalLoop &&
+        local?.op === 'take_snapshot' &&
+        name === local.name &&
+        !e.isError &&
+        turn.version === (s.goalVersion || 0)
+      )
+        rememberView(turn, r, file);
       noteObservation(turn, r);
       turn.seen.push(r);
       if (s.goalLoop) rememberSource(s, turn.seen, r, ctx.cwd);
@@ -1240,6 +1257,16 @@ export function registerLoop(pi, openStore = store) {
       saveHandoff(s, turn);
       const verified = settleTurn(s, turn, ctx);
       cache = handoffReceipts(s, turn);
+      if (
+        s.goalLoop &&
+        s.workflow.stage === 'audit' &&
+        s.phase === 'active' &&
+        !s.needsInspection &&
+        turn.version === (s.goalVersion || 0)
+      ) {
+        cache ??= { stage: 'audit', task: null, version: turn.version, receipts: [] };
+        cache.views = turn.audit ? turn.reviewViews : acceptedViews(turn);
+      }
       if (!turn.failure && turn.version === (s.goalVersion || 0)) priorWork = turn.watch;
       if (s.retry)
         notify(

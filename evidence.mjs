@@ -191,6 +191,7 @@ export function proofOf(r, note, criterion) {
     ...(r.artifact || r.subject ? { path: r.artifact || r.subject } : {}),
     ...(r.url ? { url: r.url } : {}),
     ...(r.page ? { page: r.page } : {}),
+    ...(r.browserFile ? { browserFile: r.browserFile, interacted: !!r.interacted } : {}),
     ...(r.modes?.length && r.session ? { modes: r.modes, session: r.session } : {}),
     ...(r.capture ? { capture: true } : {}),
     ...(r.rows ? { rows: r.rows } : {}),

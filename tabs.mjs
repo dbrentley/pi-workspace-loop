@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { localBrowserAllowed } from './local-checks.mjs';
 import { version } from './evidence.mjs';
+import { reviewAllowed, reviewEvidence } from './review.mjs';
 export const tabName = 'loop_tabs',
   tabLimit = 3;
 const reply = (text) => ({ content: [{ type: 'text', text }], details: {} });
@@ -29,7 +30,7 @@ export function tabTool(active) {
     name: tabName,
     label: 'Manage loop tabs',
     description:
-      'Use alone. Open/reuse workspace HTML {url}. Inspect {pageId}. Click {pageId,uid} or press {pageId,key} once and see a fresh snapshot. Only {} releases confirmed tabs.',
+      'Use alone. Open/reuse workspace HTML {url}. Inspect {pageId}. Click {pageId,uid} or press {pageId,key} once and see a fresh snapshot. In review, {evidence:true} shows recorded UI observations. Only {} releases confirmed tabs.',
     defaultActive: false,
     exposure: 'model-only',
     executionMode: 'sequential',
@@ -37,6 +38,7 @@ export function tabTool(active) {
       type: 'object',
       properties: {
         url: { type: 'string', minLength: 1 },
+        evidence: { type: 'boolean' },
         pageId: { type: 'integer', minimum: 1 },
         uid: { type: 'string', pattern: '^[0-9]+_[0-9]+$' },
         key: { type: 'string', minLength: 1, maxLength: 64 },
@@ -69,6 +71,15 @@ export function tabTool(active) {
         }
       }
       try {
+        const audit = s.workflow.stage === 'audit';
+        if (args.evidence === true && Object.keys(args).length === 1 && s.goalLoop && audit) {
+          const text = reviewEvidence(s, turn, ctx.cwd);
+          if (text.startsWith('Recorded') && !turn.reviewVisited) {
+            turn.reviewVisited = true;
+            if (turn.watch) turn.watch.batch.observed = true;
+          }
+          return reply(text);
+        }
         if (pageId !== undefined) {
           const tab = tabs.get(pageId),
             page = turn.localPages.get(pageId);
@@ -76,7 +87,10 @@ export function tabTool(active) {
             !Number.isSafeInteger(pageId) ||
             !tab ||
             !page?.session ||
-            s.workflow.stage !== 'execute' ||
+            (audit
+              ? !tab.review ||
+                !reviewAllowed(s, turn, tab.url, ctx.cwd, uid !== undefined || key !== undefined)
+              : s.workflow.stage !== 'execute' || tab.review) ||
             url !== undefined ||
             (uid !== undefined && key !== undefined) ||
             Object.keys(args).some((k) => !['pageId', 'uid', 'key'].includes(k))
@@ -133,13 +147,16 @@ export function tabTool(active) {
         if (Object.keys(args).some((k) => k !== 'url')) return reply('Supply pageId to inspect or interact.');
         if (url !== undefined) {
           if (
-            s.workflow.stage !== 'execute' ||
+            (audit ? !reviewAllowed(s, turn, url, ctx.cwd) : s.workflow.stage !== 'execute') ||
             !localBrowserAllowed({ op: 'new_page', args: { url } }, turn.localPages, ctx.cwd)
           )
-            return reply('Use a workspace file URL during implementation.');
+            return reply(
+              'Use an approved current workspace file URL. Review is limited to previously verified local browser targets.',
+            );
           for (const [pageId, t] of tabs) {
             const p = turn.localPages.get(pageId);
             if (
+              !!t.review === audit &&
               t.url === url &&
               p?.session &&
               p.session === t.session &&
@@ -165,7 +182,7 @@ export function tabTool(active) {
           );
           if (!ns) return reply('Chrome new_page, list_pages and close_page are needed for managed tabs.');
           const context = 'loop-' + randomUUID();
-          const tab = { url, context, ns };
+          const tab = { url, context, ns, review: audit };
           // Reserve before opening. An ambiguous result never frees capacity for a
           // flood of retries, nor gives us authority to close an unidentified tab.
           tabs.set(context, tab);

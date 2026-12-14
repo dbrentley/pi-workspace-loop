@@ -44,6 +44,7 @@ export default function(pi) {
       annotations:{readOnlyHint:op==='take_snapshot'||op==='list_console_messages'},
       async execute(_,a) {
         appendFileSync('observed.log',op+'\\n');
+        if(op==='new_page'&&a.isolatedContext)clicked=confirmed=false;
         if(op==='new_page'&&a.isolatedContext)tab='5: Example ('+a.url+') [selected] isolatedContext='+a.isolatedContext;
         if(op==='close_page'&&a.pageId===5)tab='';
         if(op==='list_pages'||op==='close_page'||(op==='new_page'&&tab))return {content:[{type:'text',text:'## Pages\\n1: https://user.example/\\n'+tab}],details:{}};
@@ -51,7 +52,7 @@ export default function(pi) {
         if(op==='click' && clicked && a.uid==='2_1') confirmed=true;
         if(op==='take_screenshot') writeFileSync(a.filePath,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC', 'base64'));
         const text=op==='evaluate_script'?JSON.stringify({canvasPixels:[['preview',118,72,true]]}): op==='new_page' ? '## Pages\\n5: Example ('+a.url+') [selected]' :
-          op==='list_console_messages' ? '## Console messages\\n<no console messages found>' : confirmed?'Success confirmed':clicked?'Success uid=2_1 button "Confirm"':'uid=1_1 button "Play"';
+          op==='list_console_messages' ? '## Console messages\\n<no console messages found>' : confirmed?'Success confirmed':clicked?'Success uid=2_1 button "Confirm"\\nuid=2_2 "Checked status"':'uid=1_1 button "Play"';
         return {content:[{type:'text',text}], details:{}};
       }});
   }
@@ -110,7 +111,13 @@ class Model(http.server.BaseHTTPRequestHandler):
                 snapshot=('codemode',{'code':'return await tools.mcp__chrome__take_snapshot({"pageId":5});'})
                 scratch='.loop-tmp/check.txt'
                 screenshot=('mcp__chrome__take_screenshot',{'pageId':5,'filePath':str(server.root/'workspace/final view.png')})
-                steps=[source,write,opening,opening,snapshot,('loop_tabs',{'pageId':5,'uid':'1_1'}),('write',{'path':scratch,'content':'temporary'}),('loop_cleanup',{'path':scratch}),read,snapshot,screenshot,ready] if stage=='execute' else [('loop_tabs',{}),*review]
+                click=('loop_tabs',{'pageId':5,'uid':'1_1'})
+                close=('loop_tabs',{})
+                if stage=='execute':steps=[source,write,opening,opening,snapshot,click,('write',{'path':scratch,'content':'temporary'}),('loop_cleanup',{'path':scratch}),read,snapshot,screenshot,ready]
+                else:
+                    steps=[source,('loop_tabs',{'evidence':True}),close,opening,('loop_tabs',{'pageId':5}),click,close,*review[1:]]
+                    if count==2: server.traceOK='Checked status' in str(msgs) and 'Calendar saved and checked.' not in str(msgs)
+                    if count==6: server.liveOK='Success uid=2_1' in str(msgs)
                 if stage=='execute' and count==6: assert 'Current snapshot:' in str(msgs) and 'Success uid=2_1' in str(msgs)
                 if stage=='execute' and count==5: server.guided='Chrome pointer input is available' in str(msgs)
             elif case=='direct_large':
@@ -432,7 +439,10 @@ def run(case):
                     elif case=='direct_empty':
                         assert s['phase']=='paused' and not calendar.exists() and 'finalResult' not in s and s['i']==3, (msg,server.trace)
                     else:
-                        if case=='direct_tabs':assert 'Capture: final view.png' in msg and 'final%20view.png' in msg and not (project/'.loop-tmp/check.txt').exists() and any(k=='scratch-removed' for k,_ in log) and server.guided and (project/'observed.log').read_text().splitlines()==['new_page','list_pages','take_snapshot','list_pages','click','list_pages','take_snapshot','take_snapshot','take_screenshot','list_pages','close_page'],(msg,server.trace,(project/'observed.log').read_text())
+                        if case=='direct_tabs':
+                            ops=(project/'observed.log').read_text().splitlines()
+                            assert 'Capture: final view.png' in msg and 'final%20view.png' in msg and not (project/'.loop-tmp/check.txt').exists() and any(k=='scratch-removed' for k,_ in log) and server.guided and ops==['new_page','list_pages','take_snapshot','list_pages','click','list_pages','take_snapshot','take_snapshot','take_screenshot','list_pages','close_page','new_page','list_pages','take_snapshot','list_pages','click','list_pages','take_snapshot','list_pages','close_page'],(msg,server.trace,ops)
+                            assert server.traceOK and server.liveOK and any(p['kind']=='browser' for p in s['finalResult']['proof']), (msg,server.traceOK,server.liveOK)
                         assert s['phase']=='complete' and calendar.read_text()=='July' and s['i']=={'direct_tabs':2,'direct':2,'direct_partial':3,'direct_fix':4}[case], (msg,s['next'],server.trace)
                         assert sum(k=='review-passed' for k,_ in log)==1 and s['finalResult']['proof']
                         assert 'Calendar saved and checked.' in msg and 'Confirmed July against the source.' in msg and 'file:' in msg and '/calendar.txt' in msg and 'Receipts:' not in msg, msg

@@ -77,7 +77,7 @@ export function iterationPrompt(s, turn, cwd) {
       prompt += turn.pixels
         ? '\nUse loop_pixels alone with {"pageId":N} on that tab. It runs the fixed measurement; never copy JavaScript.'
         : `\nOnly this exact fixed evaluate_script function is supported with pageId and function as JSON: ${JSON.stringify(canvasProbe)}`;
-    if (workspaceOnly(s))
+    if (workspaceOnly(s) && !turn.audit)
       prompt +=
         '\nWorkspace-only: use built-in read/grep/find/ls and targeted edit/write. No external cleanup, implicit temp paths, arbitrary shell or custom inline code.' +
         (browser
@@ -107,7 +107,9 @@ export function iterationPrompt(s, turn, cwd) {
       prompt +=
         ' For offline Node tests prefer direct node tests/file.cjs [data-file] or node --test tests/prefix-*.test.cjs; eligible checks run in isolation when available.';
   }
-  if (s.quarantine && (offlineTask(s) || s.workflow?.stage !== 'execute'))
+  if (s.quarantine && turn.audit)
+    prompt += '\nPreviously uncertain actions are not proof. Do not replay them.';
+  else if (s.quarantine && (offlineTask(s) || s.workflow?.stage !== 'execute'))
     prompt +=
       '\nPrevious calls were set aside, not accepted. Do not replay them. Read passages before edits and check absence before creating files. Prefer targeted reads, grep, and direct offline tests.';
   else if (s.quarantine)

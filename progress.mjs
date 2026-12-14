@@ -265,6 +265,17 @@ export function guidance(s, turn) {
   if (!turn || turn.proposal || turn.version !== (s.goalVersion || 0)) return;
   const { stats, timeout, staleEdit, batch } = turn.watch;
   const hints = [];
+  if (
+    turn.audit &&
+    !turn.cutout &&
+    turn.tabs &&
+    turn.reviewViews?.length &&
+    !turn.reviewVisited &&
+    !turn.inputAttempted
+  )
+    hints.push(
+      'Review available Chrome observations with loop_tabs {"evidence":true} alone, not stale screenshots.',
+    );
   const route = pointerRoute(turn);
   if (route && !turn.inputAttempted && !turn.cutout) hints.push(route);
   if (batch.failedControl)
@@ -296,7 +307,7 @@ export function guidance(s, turn) {
         ' If no valid report is possible, end with a brief diagnosis.',
     );
   }
-  if (turn.watch.blind && stats.mode === 'focus')
+  if (turn.watch.blind && stats.mode === 'focus' && !turn.audit)
     hints.push(
       'No new UI observation since repeated refusals. Stop writing launchers. Use the scoped workspace tab, take_snapshot or take_screenshot now, or report the exact UI gap.',
     );
