@@ -206,6 +206,35 @@ export function checkpointTool(active) {
       )
         return reply('No active checkpoint for this call.', true);
       delete turn.checkpointCall;
+      // On explicit resume, an empty account dashboard is not a check of
+      // the browser runner. Suggest one same-service refresh, not a start.
+      if (
+        p.result === 'blocked' &&
+        p.need === 'uncertain-effect' &&
+        turn.activation?.preflight &&
+        !turn.cutout &&
+        !turn.refreshOffered &&
+        turn.refreshTools?.length &&
+        /identity|duplicate|active (?:script|runner)|running script/i.test(p.next || '')
+      ) {
+        const route = turn.refreshTools.find(
+          (name) =>
+            !turn.seen.some((r) => r.kind === name) &&
+            turn.seen.some(
+              (r) =>
+                r.observed &&
+                r.telemetry?.listed &&
+                r.telemetry.data.runtime === null &&
+                r.kind.split('__')[1] === name.split('__')[1],
+            ),
+        );
+        if (route) {
+          turn.refreshOffered = true;
+          return reply(
+            `The account snapshot did not check the live runner. If authorized and available, refresh ${route} once for the same target before blocking. Do not start or reload. If unavailable or unnamed, submit blocked with the specific gap; no more account polling.`,
+          );
+        }
+      }
       try {
         turn.proposal = propose(s, turn, p, ctx);
         const trimmed =

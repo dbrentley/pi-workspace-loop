@@ -241,6 +241,36 @@ export function witness(c, hits, seen) {
   if (state?.active && cited(hits, r) && (!c.identity || c.identity === state.identity))
     return { identity: state.identity, invocation: r.invocation, receipts: [r.digest] };
 }
+// Status discovery is advice, never permission. A negative identity result
+// applies to the earlier observation, not permanently to the live endpoint.
+export function statusRoutes(tools, task, revision) {
+  const gap = task.identityGap?.revision === revision ? task.identityGap : null;
+  const used = new Set(gap?.methods || []);
+  const direct = [],
+    other = [],
+    refresh = [];
+  for (const { name, annotations: a } of tools) {
+    if (a?.readOnlyHint !== true || a.destructiveHint || !/^mcp__\w+__\w+$/.test(name)) continue;
+    const method = name.split('__').at(-1);
+    if (
+      !/(?:status|runtime|worker|runner|script|service|process|telemetry|character|dashboard)/i.test(
+        method,
+      ) ||
+      /(?:start|reload|deploy|eval|bridge|update|stop|delete|save|write|restart|launch|change|disconnect)/i.test(
+        method,
+      )
+    )
+      continue;
+    const live =
+      /(?:^|_)(?:runtime|(?:code|runner|script|process|worker|service|job)_status|active_(?:script|runner)|running_(?:script|worker))(?:_|$)/i.test(
+        method,
+      );
+    if (used.has(name)) {
+      if (live && gap?.attempt === 0) refresh.push(name);
+    } else (live ? direct : other).push(name);
+  }
+  return { statusTools: [...refresh, ...direct, ...other].slice(0, 12), refreshTools: refresh.slice(0, 4) };
+}
 // Only an advisory route record. No raw query, character or service data
 // persists. Count a missing identity, not changing uptime or report prose.
 export function identityGap(s, t, c, seen) {
@@ -250,7 +280,22 @@ export function identityGap(s, t, c, seen) {
   const revision = s.goalVersion || 0;
   const previous = t.identityGap?.revision === revision ? t.identityGap : null;
   const methods = [...new Set([...(previous?.methods || []), ...observations.map((r) => r.kind)])].slice(-8);
-  return { revision, methods, attempt: (previous?.attempt || 0) + 1 };
+  const nullRuntime = observations.filter(
+    (r) => r.telemetry.listed && r.telemetry.data.runtime === null,
+  ).length;
+  const unnamed = observations.some(
+    (r) =>
+      !r.telemetry.listed &&
+      (r.telemetry.data.code_running === true || r.telemetry.data.codeRunning === true),
+  );
+  const detail = [
+    nullRuntime &&
+      `Account checks with runtime: null: ${nullRuntime}. This does not show that the browser runner is stopped.`,
+    unnamed && 'CODE reported running without a confirmed matching script.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return { revision, methods, attempt: (previous?.attempt || 0) + 1, ...(detail ? { detail } : {}) };
 }
 // Saved profile readings are useful to the operator, but have no role in
 // witness(), checkedStart() or live XP evidence. Compare only the same query,

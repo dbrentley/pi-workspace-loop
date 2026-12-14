@@ -12,7 +12,7 @@ import { hash, record } from './ledger.mjs';
 import { proofOf, readCoverage, resolveChecks, verifyLegacy } from './evidence.mjs';
 export { hash, store } from './ledger.mjs';
 export { receipt, proofOf } from './evidence.mjs';
-export const coreVersion = '3.0.6';
+export const coreVersion = '3.0.7';
 const suspect =
   /(?:-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{8,}|\bBearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|:\/\/[^\s/]+:[^\s/]+@)/i;
 class ReportError extends Error {}
@@ -273,6 +273,13 @@ export function pauseNotice(s) {
     return card(
       'Cannot rule out a duplicate.',
       brief(reason.slice(reason.indexOf('Active workload identity missing:'))),
+      ...(s.workflow?.tasks || [])
+        .filter(
+          (t) =>
+            t.state === 'blocked' && t.identityGap?.revision === (s.goalVersion || 0) && t.identityGap.detail,
+        )
+        .slice(0, 1)
+        .map((t) => brief(t.identityGap.detail)),
       'See /loop results for observations. When a read-only identity check is available, run: ' + resume,
     );
   if (/^No runnable tasks:/.test(reason))

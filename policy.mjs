@@ -200,6 +200,18 @@ export function policy(s, e, ctx, turn, tools) {
     /__(?:\w+_)*(?:start|restart|launch|reload|deploy)(?:_|$)/i.test(query.name)
   )
     return block('Conflicting tool annotations: use a genuine status observation and avoid a duplicate.');
+  // A status-like name is not a read-only declaration. In particular, a
+  // local bridge can write a reserved slot even to return a state snapshot.
+  const candidate =
+    name === 'codemode' ? input?.code?.trim().match(/^return\s+await\s+tools\.(mcp__\w+)\(/)?.[1] : name;
+  if (
+    activation?.preflight &&
+    !inspection &&
+    /^mcp__\w+__\w*(?:state|status|snapshot|telemetry|runtime)$/.test(candidate || '')
+  )
+    return block(
+      'Status request not executed: this call is not confirmed read-only. A bridge may write state. Use an authorized, read-only annotated runner status instead. No start or duplicate was attempted by this check.',
+    );
   if (
     activation?.preflight &&
     !inspection &&

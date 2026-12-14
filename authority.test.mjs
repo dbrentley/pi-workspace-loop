@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { start, receipt, proofOf } from './core.mjs';
+import { start, receipt, proofOf, pauseNotice } from './core.mjs';
+import { checkpointTool } from './checkpoint.mjs';
+import * as workloads from './workload.mjs';
 import { continueRun, revise } from './commands.mjs';
 import { criteriaFor, verifyTask, verifyAudit } from './evidence.mjs';
 import { flowPrompt, finishWorkflow, scheduleTask, selectTask, sourcesFor } from './workflow.mjs';
@@ -484,6 +486,75 @@ test('Shelly 667: dashboard and list profile observations cannot impersonate a l
     report([{ ...named, profile: { ...row.profile, online: false } }]),
   ])
     assert.throws(() => verify(r), /running/);
+});
+
+test('Shelly 668: an unannotated client bridge is not a duplicate start or a safe observation', (t) => {
+  const { s, cwd, current } = board(t);
+  s.workflow.active = current.id;
+  current.state = 'doing';
+  const toolName = 'mcp__game_local__al_state';
+  const turn = { task: current.id, seen: [], pages: new Map(), localPages: new Map(), missing: new Set() };
+  for (const e of [
+    { toolName, input: query },
+    { toolName: 'codemode', input: { code: `return await tools.${toolName}(${JSON.stringify(query)})` } },
+  ]) {
+    const gate = policy(s, e, { cwd }, turn, [{ name: toolName }]);
+    assert.match(gate.reason, /not confirmed read-only/);
+    assert.ok(!gate.mutating && !gate.pause);
+  }
+});
+
+test('Shelly 668: resume offers one runner refresh after empty dashboards, not perpetual account polling', async (t) => {
+  const { s, cwd, current } = board(t);
+  s.workflow.tasks = [current];
+  s.workflow.active = current.id;
+  current.state = 'doing';
+  s.phase = 'active';
+  current.proof = [];
+  delete current.verifiedCriteria;
+  const direct = 'mcp__game__browser_code_status',
+    dashboard = 'mcp__game__mainframe_get_dashboard';
+  current.identityGap = { revision: 2, attempt: 0, methods: [direct, dashboard] };
+  const tools = [dashboard, 'mcp__game__al_bridge_status', 'mcp__game__start_worker', direct].map((name) => ({
+    name,
+    annotations: { readOnlyHint: true },
+  }));
+  const routes = workloads.statusRoutes(tools, current, 2);
+  assert.deepEqual(routes.statusTools, [direct]);
+  assert.deepEqual(routes.refreshTools, [direct]);
+  assert.deepEqual(workloads.statusRoutes([{ name: direct }], current, 2).refreshTools, []);
+  assert.deepEqual(
+    workloads.statusRoutes(tools, { identityGap: { ...current.identityGap, attempt: 1 } }, 2).statusTools,
+    [],
+  );
+  const r = observation({ online: true, characters: [{ character: 'Aria', runtime: null }] }, {}, dashboard);
+  const turn = {
+    ...routes,
+    native: true,
+    task: current.id,
+    version: 2,
+    activation: workload(s, current),
+    seen: [r],
+    missing: new Set(),
+  };
+  const tool = checkpointTool(() => ({ s, ctx: { cwd }, turn }));
+  const submit = () => {
+    turn.checkpointCall = 'cp';
+    return tool.execute('cp', {
+      result: 'blocked',
+      summary: 'Runner unknown',
+      next: 'Identify running script to avoid duplicate',
+      need: 'uncertain-effect',
+    });
+  };
+  assert.match((await submit()).content[0].text, /refresh mcp__game__browser_code_status once/);
+  assert.ok(!turn.proposal);
+  assert.match((await submit()).content[0].text, /submitted/);
+  assert.equal(turn.proposal.taskResult, 'blocked');
+  finishWorkflow(s, turn.proposal, [r], { cwd, native: true });
+  assert.equal(s.phase, 'paused');
+  assert.match(pauseNotice(s), /runtime: null/);
+  assert.match(resultsText(s, cwd), /does not show that the browser runner is stopped/);
 });
 
 test('activation checks apply to named workers generally, not a question, a simulation or a prohibition', (t) => {

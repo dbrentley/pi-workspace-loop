@@ -28,6 +28,11 @@ export function iterationPrompt(s, turn, cwd) {
         JSON.stringify(s.workflow.sources.map((v) => [v.ref, v.summary])).slice(0, 6000);
   } else if (s.workflow) prompt = flowPrompt(s, webMode(s) ? webPrompt(s) : '', cwd, turn.native);
   else prompt = webMode(s) ? webPrompt(s) : legacyPrompt(s);
+  if (turn.refreshTools?.length)
+    prompt +=
+      '\nExplicit resume: refresh the relevant direct runner status ONCE before repeating any account checks: ' +
+      turn.refreshTools.join(', ') +
+      '. Inspect its signature and use only an authorized matching target. A previous result is not current. Do not substitute dashboard/list queries, bridge evaluations or saved script listings for a live runner check.';
   if (turn.statusTools?.length)
     prompt +=
       '\nAvailable annotated read-only candidates (check relevance and scope, not permission or proof): ' +

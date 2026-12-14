@@ -68,7 +68,7 @@ import { invocation } from './execution.mjs';
 import { record } from './ledger.mjs';
 import { checkpointName, checkpointTool } from './checkpoint.mjs';
 import { clickRoute, exhausted, changeTarget, noteClick, observeUI, actionOnPage } from './ui-routes.mjs';
-import { profileReading } from './workload.mjs';
+import { profileReading, statusRoutes } from './workload.mjs';
 import { rememberImage } from './visual-bank.mjs';
 import {
   denyRoute,
@@ -83,7 +83,7 @@ import {
 } from './supervisor.mjs';
 export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
-const controllerVersion = '3.0.6';
+const controllerVersion = '3.0.7';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -306,22 +306,7 @@ export function registerLoop(pi, openStore = store) {
         const checks = criteriaFor(s, task, ctx.cwd);
         turn.watch.ui = checks.some((c) => ['browser', 'screenshot', 'pixels'].includes(c.kind));
         turn.activation = checks.find((c) => c.kind === 'running');
-        if (turn.activation) {
-          turn.statusTools = pi
-            .getAllTools()
-            .filter(
-              ({ name, annotations: a }) =>
-                a?.readOnlyHint === true &&
-                !a.destructiveHint &&
-                /^mcp__\w+__\w*(?:status|runtime|worker|runner|script|service|process|telemetry|character|dashboard)\w*$/i.test(
-                  name,
-                ) &&
-                !/(?:start|reload|deploy|eval|bridge|update|stop|delete)/i.test(name) &&
-                !task.identityGap?.methods.includes(name),
-            )
-            .map((t) => t.name)
-            .slice(0, 12);
-        }
+        if (turn.activation) Object.assign(turn, statusRoutes(pi.getAllTools(), task, turn.version));
       }
       s.inFlight = true;
       record(s, 'dispatch', {
@@ -544,7 +529,12 @@ export function registerLoop(pi, openStore = store) {
       turn.checkpointCall = e.toolCallId;
       return;
     }
-    const decision = policy(s, e, ctx, turn, pi.getAllTools());
+    const available = pi.getAllTools();
+    if (turn.refreshTools?.length) {
+      const attempted = codeObservation(e, available)?.name || e.toolName;
+      turn.refreshTools = turn.refreshTools.filter((name) => name !== attempted);
+    }
+    const decision = policy(s, e, ctx, turn, available);
     const route = decision.scoped && clickRoute(turn, browserCall(e));
     if (route && !decision.reason) {
       const task = s.workflow.tasks.find((t) => t.id === turn.task);

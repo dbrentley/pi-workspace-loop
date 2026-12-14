@@ -150,6 +150,7 @@ export function resultsText(s, cwd) {
       [
         `${t.id} (${t.state})${t.usage ? ': ' + usageLine(t.usage) : ''}`,
         profileLine(t, s.goalVersion || 0),
+        t.state === 'blocked' && t.identityGap?.revision === (s.goalVersion || 0) && t.identityGap.detail,
         t.browserProgress?.revision === (s.goalVersion || 0) &&
           'Partial browser checks (not verification): ' +
             t.browserProgress.steps.map((x) => `${x.kind} [${x.id}]`).join(', '),
