@@ -254,6 +254,7 @@ export function redirectDetour(s, task, kind, canReport, focus = '') {
   if (attempt < 2 || (s.reportRepair && attempt === 2)) return;
   const issue = {
     investigation: 'investigation',
+    control: 'unresponsive controls',
     workspace: 'out-of-workspace methods',
     offline: 'out-of-scope calls',
     replay: 'guarded operations',
@@ -386,6 +387,9 @@ function workOrder(s, t, cwd) {
       `No identity from ${t.identityGap.methods.join(', ')}. Use a different, authorized read-only live runtime check. Its runtime object may supply both name and running state with matching owner and online:true. Saved scripts, assignments, bridge slots and XP alone are not identity. If none exists, submit blocked with need=uncertain-effect and the exact duplicate risk, not another working report.`,
     checks.some((c) => c.kind === 'documentation') &&
       'For documentation cite the current relevant passage with read (offset and limit), not a whole progress log. Keep the execution ID.',
+    t.failedControls?.revision === (s.goalVersion || 0) &&
+      t.failedControls.keys.length &&
+      'An earlier control did not respond. A new tab is not a new tactic. Inspect overlays, choose another visible equivalent or use keyboard focus with Tab and Enter, then verify the resulting state. Respect pending effects.',
     visualGuide(s, t, checks),
     browser &&
       !s.reportRepair &&
@@ -845,11 +849,30 @@ export function finishWorkflow(s, r, seen, env) {
       },
     });
     if (t.state === 'blocked') {
+      const activation = checks.find((c) => c.kind === 'running');
+      if (
+        activation?.preflight &&
+        r.blocker?.kind === 'uncertain-effect' &&
+        t.identityGap?.revision === (s.goalVersion || 0) &&
+        /duplicate|identity|running (?:script|worker|job|service)|active (?:script|worker|runner)/i.test(
+          r.next,
+        )
+      ) {
+        t.blocker = `Active workload identity missing: need a read-only view identifying the running ${activation.subject} ${activation.type}. A host status or saved profile cannot rule out a duplicate.`;
+        t.blockedObservations = seen
+          .filter((r) => r.observed)
+          .map((r) => r.digest)
+          .slice(-8);
+        record(s, 'identity-blocked', { task: t.id, observations: t.blockedObservations });
+      }
       s.stalls = 0;
       advance(s);
       return;
     }
-    if (s.actions !== before && !s.stalls) {
+    // A new receipt for a repeated UI state is useful context, not a
+    // reason to restart the failed-method allowance on every handoff.
+    const circular = t.uiHistory?.revision === (s.goalVersion || 0) && t.uiHistory.debt >= 4;
+    if (s.actions !== before && !s.stalls && !circular) {
       delete t.detours;
       delete t.investigations;
     }
@@ -885,6 +908,7 @@ export function finishWorkflow(s, r, seen, env) {
       delete t.recheck;
       delete t.reassessed;
       delete t.identityGap;
+      delete t.blockedObservations;
       Object.assign(t, {
         state: 'verified',
         summary: plain(report.action),
@@ -963,11 +987,11 @@ export function resumeWorkflow(s, note, cwd, retryBlocked = true) {
   }
   const f = s.workflow;
   if (!retryBlocked || !f || f.stage !== 'execute') return;
-  const chosen = retryRoot(s, true, note || '');
+  retryRoot(s, true, note || '');
   // A controller-exhausted sibling must not stay permanently blocked simply
   // because a different task owned the interrupted dispatch. Only an explicit
   // resume resets these attempts. Never release an input or permission hold.
-  if (!chosen && !note)
+  if (!note)
     for (const t of f.tasks) {
       if (
         t.state !== 'blocked' ||

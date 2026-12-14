@@ -117,6 +117,10 @@ function stateOf(c, r) {
     'script',
     'scriptName',
     'script_name',
+    'active_script',
+    'active_script_name',
+    'activeScript',
+    'activeScriptName',
     'worker',
     'runner',
     'service',
@@ -153,7 +157,8 @@ function stateOf(c, r) {
   }
   const name = data[fields[0]];
   if (fields.length !== 1 || typeof name !== 'string' || !name.trim()) return;
-  if (fields[0].replace(/_?name$/i, '') !== c.type) return;
+  const activeScript = fields[0].startsWith('active');
+  if ((activeScript ? 'script' : fields[0].replace(/_?name$/i, '')) !== c.type) return;
   const words = tokens(name.replace(/\.(?:[cm]?js|ts|py|sh|rb)$/i, ''));
   if (words.at(-1) === c.type) words.pop();
   if (!words.length || (c.subject && words.join(' ') !== c.subject)) return;
@@ -172,6 +177,7 @@ function stateOf(c, r) {
     !states.every((v) => v === false || (typeof v === 'string' && /^(stopped|inactive)$/i.test(v)))
   )
     return;
+  if (activeScript && !active) return;
   if (data.instances != null && data.instances !== Number(active)) return;
   return { active, name, identity: hash(JSON.stringify([r.invocation, name, owner])) };
 }
@@ -197,6 +203,40 @@ export function identityGap(s, t, c, seen) {
   const previous = t.identityGap?.revision === revision ? t.identityGap : null;
   const methods = [...new Set([...(previous?.methods || []), ...observations.map((r) => r.kind)])].slice(-8);
   return { revision, methods, attempt: (previous?.attempt || 0) + 1 };
+}
+// Saved profile readings are useful to the operator, but have no role in
+// witness(), checkedStart() or live XP evidence. Compare only the same query,
+// subject and revision, never subtract XP across a level change.
+export function profileReading(t, c, r, revision) {
+  if (!c?.character || !liveReading(r, true)) return;
+  const { data, owner } = r.telemetry;
+  const p = data.profile;
+  if (
+    !p ||
+    p.name !== data.character ||
+    !Number.isSafeInteger(p.level) ||
+    p.level < 1 ||
+    !Number.isSafeInteger(p.xp) ||
+    p.xp < 0
+  )
+    return;
+  const key = hash(JSON.stringify([revision, r.invocation, owner, data.character_id, p.server]));
+  const previous = t.profileReadings?.key === key ? t.profileReadings.samples : [];
+  if (previous.at(-1)?.level === p.level && previous.at(-1)?.xp === p.xp) return;
+  t.profileReadings = {
+    key,
+    revision,
+    samples: [...previous.slice(-1), { level: p.level, xp: p.xp, id: r.digest }],
+  };
+}
+export function profileLine(t, revision) {
+  const readings = t?.profileReadings;
+  if (!readings || readings.revision !== revision) return '';
+  return (
+    'Saved profile: ' +
+    readings.samples.map((x) => `level ${x.level}, ${x.xp} XP [${x.id}]`).join(' → ') +
+    '. Not live XP or runner identity.'
+  );
 }
 export function boundWorkload(t, c) {
   return t.verifiedCriteria?.find(

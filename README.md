@@ -2,7 +2,14 @@
 
 Give Pi a goal once. `/loop start` inspects what you supplied, works through the necessary tasks, and checks the result in a separate audit. `/loop design` stops at a reviewed specification. Both keep a per-workspace checkpoint. Pi must be running; this is not a daemon. There is **no default time or iteration cap**. Normal provider costs apply.
 
-## What's new in 3.0.3
+## What's new in 3.0.4
+
+- **Change tactics after a failed click.** Two interaction failures on the same uniquely named control retire that click for the task and HTML version, even if Chrome assigns new tab and element IDs. A failed child action stays failed when its code-mode wrapper succeeds. Repeated UI states carry investigation pressure across handoffs.
+- **Use the image Chrome actually saved.** The controller checks possible output names before capture, including a default WebP suffix, then records the new file Chrome reports. Prefer an explicit format with a matching extension. Old files are not retroactively credited. For required canvas checks `loop_pixels` takes just the workspace tab's `pageId`, not JavaScript.
+- **Preserve current observations.** A `working` checkpoint can omit an obsolete before-snapshot when it also cites a current post-interaction result on that page. Verification and audit remain strict. Plain resume also retries controller-exhausted sibling tasks, not permission holds.
+- **Separate profile history from live status.** `/loop results` can show the last two distinct saved level/XP readings for an unresolved activation task. They establish neither live XP nor the running script's identity. If the runner cannot be identified, the loop reports the duplicate risk instead of starting another copy.
+
+## Changes in 3.0.3
 
 - **Report correction without repeating work.** A standalone `loop_checkpoint` rejected by Pi's argument validator can be corrected twice, even after the investigation closes. This never unlocks more workspace calls at the fence. An explicit resume also makes controller-exhausted siblings eligible again without clearing real input or permission holds.
 - **Visual checks use the actual images.** For recognized screenshot requests, save each new view to a distinct workspace file on a scoped tab. Read one image per response. The controller checks the current file, its page source, and whether it included the frame in context for a vision-capable model. The independent audit reads the images again. An explicit canvas pixel check permits one exact, bounded 2D measurement on that tab, not arbitrary JavaScript. Nonuniform pixels cannot prove legibility, the right scene or good design.
@@ -45,7 +52,7 @@ To update an existing GitHub installation instead, pause any active loop, exit P
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Restart Pi in the same workspace and run `/loop status`. For this release, check that it shows **Controller: 3.0.3; validator: 3.0.3**. A manual extension in `~/.pi/agent/extensions/pi-loop/` is a separate installation; move it out of the extensions directory before loading a package copy. Updating the code never resumes a paused run.
+Restart Pi in the same workspace and run `/loop status`. For this release, check that it shows **Controller: 3.0.4; validator: 3.0.4**. A manual extension in `~/.pi/agent/extensions/pi-loop/` is a separate installation; move it out of the extensions directory before loading a package copy. Updating the code never resumes a paused run.
 
 ```text
 /loop design Make a tower defense game worth watching when the bot plays.

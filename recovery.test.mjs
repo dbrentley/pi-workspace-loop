@@ -8,6 +8,7 @@ import { start, store, hash, receipt, proofOf } from './core.mjs';
 import { selectTask, validateTasks, sourcesFor } from './workflow.mjs';
 import { registerLoop } from './controller.mjs';
 import { canvasProbe, visualChecks, pixelRows } from './visual.mjs';
+import { chargeRoute, observeUI } from './ui-routes.mjs';
 
 function run(t, configure, native = false) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1800000000000 });
@@ -945,9 +946,13 @@ test('Ada 101: current scoped captures, read images and bounded canvas pixels, t
       filePath: path.join(dir, file),
     });
     assert.ok(!gate?.block, gate?.reason);
-    f.write('shots/' + file, 'image ' + i);
-    f.emit('tool_result', { ...event, content: [{ type: 'text', text: 'Screenshot saved' }] });
-    ids.push(image('shots/' + file));
+    const actual = i === 1 ? file.replace('.png', '.webp') : file;
+    f.write('shots/' + actual, 'image ' + i);
+    f.emit('tool_result', {
+      ...event,
+      content: [{ type: 'text', text: `Took a screenshot.\nSaved screenshot to ${path.join(dir, actual)}.` }],
+    });
+    ids.push(image('shots/' + actual));
   }
   const rows = Array.from({ length: 19 }, (_, i) => ['preview-' + i, 118, 72, true]);
   const result = receiptId(
@@ -969,13 +974,192 @@ test('Ada 101: current scoped captures, read images and bounded canvas pixels, t
   assert.match(f.enter(), /review all cited screenshot/);
   const file = receiptId(f.tool('read', { path: 'index.html' }, 'original UI'));
   assert.match((await f.checkpoint('complete', { evidence: [file] })).content[0].text, /current screenshot/);
-  const current = ids.map((_, i) => image(`shots/it7-test${i}.png`));
+  const current = ids.map((_, i) => image(`shots/it7-test${i}.${i === 1 ? 'webp' : 'png'}`));
   assert.match(
     (await f.checkpoint('complete', { evidence: [file, ...current] })).content[0].text,
     /submitted/,
   );
   f.settle();
   assert.equal(f.s.phase, 'complete');
+});
+
+test('UI pressure crosses handoffs but a new measured interaction earns a fresh route', () => {
+  const task = { id: 'T1' },
+    s = { workflow: { tasks: [task] } },
+    grant = { file: 'index.html', version: 'v1' };
+  function dispatch(i, body) {
+    const turn = {
+      task: 'T1',
+      version: 0,
+      watch: { ui: true, stats: { pressure: 0, responses: 6 }, batch: { tokens: 40000 } },
+    };
+    observeUI(
+      s,
+      task,
+      turn,
+      { kind: 'browser', interacted: true, body: `uid=${i}_94 button "${body}"` },
+      { op: 'take_snapshot' },
+      grant,
+    );
+    chargeRoute(s, turn);
+    return turn.watch.stats.pressure;
+  }
+  assert.equal(dispatch(0, 'Play'), 0);
+  for (let i = 1; i <= 4; i++) dispatch(i, 'Play');
+  assert.equal(dispatch(5, 'Play'), 9);
+  assert.equal(dispatch(6, 'Upgrade'), 0);
+  assert.equal(task.uiHistory.debt, 0);
+  assert.equal(dispatch(7, 'Upgrade'), 0);
+  assert.equal(task.uiHistory.debt, 2);
+});
+
+function uiRun(t) {
+  let url;
+  const f = run(
+    t,
+    (s, cwd) => {
+      s.goal = 'Verify controls. Do not change files outside this workspace.';
+      Object.assign(s.workflow.tasks[0], {
+        outcome: 'Browser controls',
+        requirement: 'Exercise UI',
+        acceptance: 'Click a button in a browser. Check the resulting state.',
+      });
+      url = pathToFileURL(path.join(cwd, 'index.html')).href;
+    },
+    true,
+  );
+  f.write('index.html', 'UI');
+  return Object.assign(f, {
+    page(pageId, uid, label = 'Build pad 1') {
+      f.tool('mcp__chrome__new_page', { url }, `${pageId}: UI (${url}) [selected]`);
+      return receiptId(f.tool('mcp__chrome__take_snapshot', { pageId }, `uid=${uid} button "${label}"`));
+    },
+  });
+}
+
+test('Ada 141: salvage only a superseded before snapshot for working, never for verification or a fabricated ID', async (t) => {
+  const f = uiRun(t);
+  await f.cmd('resume');
+  f.enter();
+  const old = f.page(22, '42_5');
+  f.tool('mcp__chrome__click', { pageId: 22, uid: '42_5' }, 'Clicked');
+  const after = receiptId(f.tool('mcp__chrome__take_snapshot', { pageId: 22 }, 'uid=43_1 button "Upgrade"'));
+  const file = receiptId(f.tool('read', { path: 'index.html' }, 'UI'));
+  const args = { summary: 'Opened game', next: 'Inspect rendered state', evidence: [after, file, old] };
+  assert.match((await f.checkpoint('verified', args)).content[0].text, /stale/);
+  assert.match(
+    (await f.checkpoint('working', { ...args, evidence: [after, 'invented'] })).content[0].text,
+    /stale/,
+  );
+  assert.match((await f.checkpoint('working', args)).content[0].text, /snapshot omitted/);
+  f.settle();
+  assert.equal(f.s.phase, 'active');
+  assert.deepEqual(f.history().find((e) => e.kind === 'report').data.proof, [after, file]);
+  assert.equal(f.s.workflow.tasks[0].state, 'doing');
+});
+
+test('before image cannot be silently discarded without a cited current result on that same page', async (t) => {
+  const f = uiRun(t);
+  await f.cmd('resume');
+  f.enter();
+  const old = f.page(1, '1_1');
+  f.tool('mcp__chrome__click', { pageId: 1, uid: '1_1' }, 'Clicked');
+  f.page(2, '2_1');
+  f.tool('mcp__chrome__click', { pageId: 2, uid: '2_1' }, 'Clicked');
+  const other = receiptId(f.tool('mcp__chrome__take_snapshot', { pageId: 2 }, 'Other state'));
+  assert.match(
+    (await f.checkpoint('working', { next: 'Inspect result', evidence: [old, other] })).content[0].text,
+    /stale/,
+  );
+});
+
+test('Ada T3: control timeouts survive recovery and page/UID changes, but another control and changed HTML remain usable', async (t) => {
+  const f = uiRun(t);
+  await f.cmd('resume');
+  for (const pageId of [8, 11]) {
+    f.enter();
+    const uid = pageId + '_94';
+    f.page(pageId, uid);
+    f.tool(
+      'mcp__chrome__click',
+      { pageId, uid },
+      `Error: Failed to interact with the element with uid ${uid}. Timeout`,
+      true,
+    );
+    f.emit('agent_settled');
+    assert.ok(f.s.needsInspection);
+    assert.match(f.enter(), /RECOVERY/);
+    f.settle('Failed to interact. Do not replay.');
+  }
+  assert.equal(f.history().filter((e) => e.kind === 'control-failed').length, 2);
+  await f.cmd('pause');
+  await f.cmd('resume');
+  f.enter();
+  f.page(14, '45_94');
+  const intents = f.history().filter((e) => e.kind === 'intent').length;
+  assert.match(
+    f.call('codemode', { code: 'return await tools.mcp__chrome__click({pageId:14,uid:"45_94"});' }).gate
+      .reason,
+    /different visible/,
+  );
+  assert.equal(f.history().filter((e) => e.kind === 'intent').length, intents);
+  f.page(15, '46_95', 'Build pad 2');
+  f.tool('mcp__chrome__click', { pageId: 15, uid: '46_95' }, 'Clicked another');
+  f.write('index.html', 'Updated');
+  f.page(16, '47_94');
+  f.tool('mcp__chrome__click', { pageId: 16, uid: '47_94' }, 'Clicked');
+  assert.ok(f.s.quarantine);
+  assert.equal(f.s.workflow.tasks[0].state, 'doing');
+});
+
+test('a completed code-mode wrapper does not turn its failed child into interaction evidence', async (t) => {
+  const f = uiRun(t);
+  await f.cmd('resume');
+  f.enter();
+  f.page(8, '33_94');
+  const { event, gate } = f.call('codemode', {
+    code: 'return await tools.mcp__chrome__click({pageId:8,uid:"33_94"});',
+  });
+  assert.ok(!gate?.block, gate?.reason);
+  const child = {
+    toolName: 'mcp__chrome__click',
+    input: { uid: '33_94', pageId: 8 },
+    parentToolCallId: event.toolCallId,
+    toolCallId: 'child',
+  };
+  const blocked = f.emit('tool_call', child);
+  assert.ok(!blocked?.block, blocked?.reason);
+  const text = 'Error: Failed to interact with the element with uid 33_94.';
+  f.emit('tool_result', { ...child, isError: true, content: [{ type: 'text', text }] });
+  f.emit('tool_result', {
+    ...event,
+    isError: false,
+    content: [
+      {
+        type: 'text',
+        text:
+          'Script completed\nWall time 5.3 seconds\nOutput:\n' +
+          JSON.stringify({ content: [{ type: 'text', text }] }),
+      },
+    ],
+  });
+  assert.equal(f.history().filter((e) => e.kind === 'control-failed').length, 1);
+  const id = receiptId(f.tool('mcp__chrome__take_snapshot', { pageId: 8 }, 'uid=34_94 button "Build pad 1"'));
+  const report = await f.checkpoint('verified', { evidence: [id] });
+  assert.match(report.content[0].text, /Not accepted/);
+});
+
+test('an expensive UI detour cannot reset its cost by alternating unrelated searches and fresh text', async (t) => {
+  const f = uiRun(t);
+  await f.cmd('resume');
+  f.enter();
+  batch(f, 0, [['bash', { command: 'node -e "console.log(42)"' }, 'blocked']], 40000);
+  for (let i = 1; i < 22 && f.s.activity.mode !== 'yield'; i++) {
+    if (i % 2) batch(f, i, [['read', { path: 'notes.txt' }, 'fresh ' + i]], 40000);
+    else batch(f, i, [['grep', { pattern: 'fresh' + i }, 'fresh ' + i]], 40000);
+  }
+  assert.equal(f.s.activity.mode, 'yield');
+  assert.ok(f.s.activity.tokens <= 400000);
 });
 
 test('visual checks do not accept an empty array, an undrawn row, log snippets or a negated request', () => {

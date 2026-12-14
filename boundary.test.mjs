@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { policy } from './policy.mjs';
 import { start } from './core.mjs';
 import { revise } from './commands.mjs';
+import { browserCall, shotTargets, savedShot } from './local-checks.mjs';
+import { canvasProbe, pixelTool } from './visual.mjs';
 
 const restriction = 'Do not publish or change files outside this workspace.';
 function fixture(t, scope = restriction) {
@@ -106,6 +108,66 @@ test('strict workspace scope denies cleanup, redirection and opaque workarounds 
   );
   const test = gate('bash', { command: 'node tests/controls.cjs' });
   assert.ok(test.wrapper || /workspace/i.test(test.reason)); // no silent downgrade to an unrestricted shell
+});
+
+test('Chrome suffix negotiation cannot overwrite or attribute another path, link or unrelated saved image', (t) => {
+  const { cwd, root, gate, turn } = fixture(t);
+  turn.localPages.set(1, 'scoped');
+  const a = { pageId: 1, filePath: path.join(cwd, 'sample.png') };
+  const alternate = path.join(cwd, 'sample.webp');
+  const before = shotTargets(a, cwd);
+  assert.ok(before.includes(alternate));
+  const report = (p) => ({ content: [{ type: 'text', text: `Saved screenshot to ${p}.` }] });
+  writeFileSync(alternate, 'webp');
+  assert.equal(savedShot(before, report(alternate), cwd), 'sample.webp');
+  assert.match(gate('mcp__chrome__take_screenshot', a).reason, /already exists/);
+  assert.ok(!gate('mcp__chrome__take_screenshot', { ...a, format: 'png' }).reason);
+  for (const p of [path.join(root, 'other', 'sample.webp'), path.join(cwd, 'other.webp'), a.filePath])
+    assert.ok(!savedShot(before, report(p), cwd));
+  assert.ok(!savedShot(before, { ...report(alternate), isError: true }, cwd));
+  assert.ok(
+    !savedShot(before, { content: [...report(alternate).content, ...report(alternate).content] }, cwd),
+  );
+  linkSync(alternate, path.join(cwd, 'linked'));
+  assert.ok(!savedShot(before, report(alternate), cwd));
+});
+
+test('only the exact legacy backtick probe is recognized, not interpolation or a sibling call', () => {
+  const call = (code) => browserCall({ toolName: 'codemode', input: { code } });
+  const valid =
+    'return await tools.mcp__chrome__evaluate_script({"pageId":17,"function":`' + canvasProbe + '`})';
+  assert.equal(call(valid).args.function, canvasProbe);
+  for (const bad of [
+    valid + '; other()',
+    valid.replace('let total', '${other()}let total'),
+    valid.replace('total=0', 'total=1'),
+    valid.replace('17', '17,"args":[]'),
+  ])
+    assert.ok(!call(bad));
+});
+
+test('pixel tool has no independent browser authority and cannot run after steering', async () => {
+  const turn = {
+    pixels: true,
+    version: 0,
+    localPages: new Map([[1, { version: 'v', namespace: 'mcp__chrome__' }]]),
+    pixelCall: 'id',
+  };
+  const s = { goalVersion: 1 };
+  let count = 0;
+  const tool = pixelTool(() => ({ turn, s }));
+  const ctx = {
+    tools: [{ name: 'mcp__chrome__evaluate_script' }],
+    executeTool() {
+      count++;
+    },
+  };
+  await tool.execute('id', { pageId: 1 }, undefined, null, ctx);
+  s.goalVersion = 0;
+  await tool.execute('wrong', { pageId: 1 }, undefined, null, ctx);
+  await tool.execute('id', { pageId: 2 }, undefined, null, ctx);
+  await tool.execute('id', { pageId: 1 }, undefined, null, { ...ctx, tools: [] });
+  assert.equal(count, 0);
 });
 
 test('operator scope applies to existing boards and steering; it does not turn ordinary goals into read-only work', (t) => {

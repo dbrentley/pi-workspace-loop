@@ -5,6 +5,7 @@ import { current } from './evidence.mjs';
 import { legacyQuestion } from './scope.mjs';
 import { unsupportedStatus } from './workload.mjs';
 import { nextTask, blockedRoots, rootMessage } from './scheduling.mjs';
+import { profileLine } from './workload.mjs';
 const line = (s) =>
   String(s || '')
     .replace(/[\x00-\x1f\x7f]/g, ' ')
@@ -140,8 +141,18 @@ export function resultsText(s, cwd) {
       ? (historical(s, cwd) ? 'Historical completion — evidence changed: ' : 'complete: ') + line(s.goal)
       : 'Results so far — ' + s.phase;
   const unfinished = (f?.tasks || [])
-    .filter((t) => t.state !== 'verified' && t.usage)
-    .map((t) => `${t.id} (${t.state}): ${usageLine(t.usage)}`);
+    .filter((t) => t.state !== 'verified' && (t.usage || t.blockedObservations?.length || t.profileReadings))
+    .map((t) =>
+      [
+        `${t.id} (${t.state})${t.usage ? ': ' + usageLine(t.usage) : ''}`,
+        profileLine(t, s.goalVersion || 0),
+        t.state === 'blocked' &&
+          t.blockedObservations?.length &&
+          'Inconclusive observations: ' + t.blockedObservations.join(', '),
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    );
   const decisions = (s.decisions || [])
     .slice(-8)
     .map((d) => `${d.task} · revision ${d.revision} · ${d.kind}: ${line(d.description)}`);

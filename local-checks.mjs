@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { localPath } from './execution.mjs';
 import { version } from './evidence.mjs';
-import { probeCall } from './visual.mjs';
+import { probeCall, canvasProbe } from './visual.mjs';
+import { workspaceOutput } from './boundary.mjs';
 
 // Code mode is only a transport: a single literal call, never eval. Pi models
 // often write {url:"..."}; quote identifier keys, never expressions or values.
@@ -16,6 +17,15 @@ export function browserCall(e) {
     );
     if (!m) return null;
     try {
+      // Compatibility for the exact fixed literal only. No template
+      // interpolation, escapes, trailing code or general JS parsing.
+      const literal = m[2].match(/^\{\s*"pageId"\s*:\s*([1-9]\d*)\s*,\s*"function"\s*:\s*`([^`]*)`\s*\}$/);
+      if (literal && literal[2] === canvasProbe && m[1].endsWith('__evaluate_script'))
+        return {
+          name: m[1],
+          op: 'evaluate_script',
+          args: { pageId: Number(literal[1]), function: canvasProbe },
+        };
       args = JSON.parse(
         m[2].replace(/"(?:[^"\\]|\\.)*"|([{,]\s*)([a-zA-Z]\w*)\s*:/g, (token, before, key) =>
           key ? `${before}"${key}":` : token,
@@ -36,6 +46,31 @@ function htmlFile(raw, cwd) {
     const file = localPath(fileURLToPath(u), cwd);
     if (file && version(file, cwd)) return file;
   } catch {}
+}
+// Chrome can replace the suffix, notably default WebP for a PNG name.
+// Prove absence of every possible destination *before* allowing the call.
+export function shotTargets(args, cwd) {
+  const p = args?.filePath;
+  if (typeof p !== 'string' || !path.isAbsolute(p) || !/^.+\.(png|webp|jpe?g)$/i.test(p)) return [];
+  const formats = args.format == null ? ['png', 'jpeg', 'webp'] : [args.format];
+  if (!formats.every((f) => ['png', 'jpeg', 'webp'].includes(f))) return [];
+  const list = [...new Set([p, ...formats.map((f) => p.replace(/\.[^.]+$/, '.' + f))])];
+  return list.every((file) => workspaceOutput(file, cwd) && newWorkspaceFile(file, cwd)) ? list : [];
+}
+export function savedShot(targets, e, cwd) {
+  if (!targets?.length || e.isError) return;
+  const body = (e.content || []).map((x) => x.text || '').join('\n');
+  const reported = [...body.matchAll(/^\s*Saved screenshot to (.+?)\.?\s*$/gm)];
+  if (reported.length > 1 || (!reported.length && /saved screenshot to/i.test(body))) return;
+  const actual = reported[0]?.[1] || targets[0];
+  if (
+    !targets.includes(actual) ||
+    !workspaceOutput(actual, cwd) ||
+    targets.some((p) => p !== actual && fs.existsSync(p))
+  )
+    return;
+  const file = localPath(actual, cwd);
+  return file && version(file, cwd) ? file : undefined;
 }
 // A recovered project may use a NEW workspace page. Forget that grant when
 // the loaded file has changed; a stale tab cannot measure the new bytes.
@@ -64,18 +99,7 @@ export function localBrowserAllowed(call, pages, cwd) {
     take_screenshot: ['filePath', 'format', 'quality', 'fullPage', 'uid'],
   }[op];
   if (!Array.isArray(keys) || !Object.keys(a).every((k) => k === 'pageId' || keys.includes(k))) return false;
-  if (op === 'take_screenshot' && a.filePath) {
-    try {
-      const p = path.resolve(cwd, a.filePath);
-      return (
-        !fs.existsSync(p) &&
-        /\.(png|webp|jpe?g)$/i.test(p) &&
-        !!localPath(path.join(fs.realpathSync(path.dirname(p)), path.basename(p)), fs.realpathSync(cwd))
-      );
-    } catch {
-      return false;
-    }
-  }
+  if (op === 'take_screenshot' && a.filePath != null) return shotTargets(a, cwd).length > 0;
   return true;
 }
 export function trackLocalPage(call, e, pages, cwd) {

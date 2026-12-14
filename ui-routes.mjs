@@ -1,0 +1,100 @@
+// A browser UID belongs to one snapshot. Use the observed accessible role
+// and name only to retire failed tactics, never to authorize or replay them.
+import { hash, record } from './ledger.mjs';
+
+export const changeTarget =
+  'This control failed to become interactable on repeated attempts. Do not reopen the page to retry that target. Inspect overlays, use a different visible equivalent or supported keyboard navigation, then check the result. Never assume the previous action succeeded.';
+
+function labels(body, grant) {
+  const found = new Map();
+  for (const m of body.matchAll(/\buid=(\d+_\d+)\s+([a-zA-Z]+)\s+"((?:[^"\\\r\n]|\\.){1,160})"/g)) {
+    const key = hash(JSON.stringify([grant.file, grant.version, m[2], m[3].trim()]));
+    found.set(m[1], key);
+    if (found.size >= 2048) break;
+  }
+  // Repeated accessible names are ambiguous (e.g. a list of Edit buttons).
+  const unique = new Set(),
+    duplicates = new Set();
+  for (const key of found.values()) {
+    if (unique.has(key)) duplicates.add(key);
+    unique.add(key);
+  }
+  for (const [uid, key] of found) if (duplicates.has(key)) found.delete(uid);
+  return found;
+}
+export function clickRoute(turn, call) {
+  if (call?.op !== 'click' || !turn.watch?.ui) return;
+  const page = turn.localPages.get(call.args.pageId);
+  return page?.labels?.get(call.args.uid);
+}
+export function exhausted(task, turn, key) {
+  const history = task?.failedControls;
+  return !!key && history?.revision === turn.version && history.keys.filter((k) => k === key).length >= 2;
+}
+export function noteClick(s, t, turn, e, call) {
+  const key = turn.clicks?.get(e.toolCallId);
+  if (!key || !t || call?.op !== 'click' || call.name !== e.toolName || turn.version !== (s.goalVersion || 0))
+    return;
+  turn.clicks.delete(e.toolCallId);
+  const prior = t.failedControls?.revision === turn.version ? t.failedControls.keys : [];
+  if (!e.isError) {
+    if (prior.includes(key)) t.failedControls.keys = prior.filter((v) => v !== key);
+    return;
+  }
+  if (
+    !e.content?.some((x) =>
+      /failed to interact with the element|did not become interactable|not clickable|timed?\s*out/i.test(
+        x.text || '',
+      ),
+    )
+  )
+    return;
+  t.failedControls = { revision: turn.version, keys: [...prior, key].slice(-24) };
+  turn.watch.batch.failedControl = true;
+  record(s, 'control-failed', { task: t.id, key, retired: exhausted(t, turn, key) });
+}
+
+// Within the same task/version, new tabs, generated selectors, timing headers
+// and repeated title screens aren't new states. No raw page data on disk.
+export function observeUI(s, t, turn, r, call, grant) {
+  if (!t || !turn.watch.ui || !grant?.version || turn.version !== (s.goalVersion || 0)) return;
+  if (r.kind === 'browser' && call?.op === 'take_snapshot') grant.labels = labels(r.body, grant);
+  if (!['pixels', 'browser'].includes(r.kind)) return;
+  const body = r.body
+    .replace(/^Script completed\s+Wall time [\d.]+ seconds\s+Output:\s*/, '')
+    .replace(/\buid=\d+_/g, 'uid=')
+    .trim();
+  const key = hash(grant.version + '\0' + body);
+  const history =
+    t.uiHistory?.revision === turn.version ? t.uiHistory : { revision: turn.version, states: [], debt: 0 };
+  t.uiHistory = history;
+  if (history.states.includes(key)) {
+    turn.watch.batch.repeatedState = true;
+    return;
+  }
+  history.states = [...history.states, key].slice(-32);
+  if (r.interacted || r.rows) turn.watch.batch.measured = true;
+}
+
+// Carry only the cost of a demonstrably circular UI route. A successful
+// new interaction/result or distinct capture earns a fresh route. No task
+// budget, and a recovery/repair cannot consume the next attempt.
+export function chargeRoute(s, turn) {
+  const { batch, stats, ui } = turn.watch;
+  if (!ui || s.reportRepair || turn.inspectFirst || turn.investigating) return;
+  const t = s.workflow?.tasks.find((t) => t.id === turn.task);
+  if (!t) return;
+  if (t.uiHistory?.revision !== turn.version) t.uiHistory = { revision: turn.version, states: [], debt: 0 };
+  const h = t.uiHistory;
+  if (batch.measured || (batch.saved && !batch.repeatCapture)) h.debt = 0;
+  else if (
+    batch.failedControl ||
+    batch.denied ||
+    batch.repeatedState ||
+    batch.repeatCapture ||
+    batch.repeatCheck
+  )
+    h.debt = Math.min(9, h.debt + Math.max(1, Math.min(2, batch.tokens / 18000)));
+  else return;
+  if (h.debt >= 4) stats.pressure = Math.max(stats.pressure, Math.min(h.debt, 3 + stats.responses));
+}

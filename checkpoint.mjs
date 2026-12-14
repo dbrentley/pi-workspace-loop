@@ -72,7 +72,19 @@ function checksFor(p, turn, cwd) {
   const items = [...(p.evidence || []).map((id) => ({ id })), ...(p.citations || [])];
   if (!items.length && receipts.size === 1) items.push({ id: receipts.keys().next().value });
   if (!items.length) throw Error('Identify the evidence for this claim. ' + options(receipts));
-  return items.map(({ id, match, note }) => {
+  // A before/after UI journey can include a superseded snapshot. For
+  // partial progress only, keep the cited current successor on that page.
+  // Never drop an unknown ID, explicit quotation or completion requirement.
+  const retained = items.filter(({ id, match, note }) => {
+    const page = turn.supersededUI?.get(id);
+    if (!page || p.result !== 'working' || receipts.has(id) || match !== undefined || note !== undefined)
+      return true;
+    return !items.some((item) => {
+      const r = receipts.get(item.id);
+      return r?.kind === 'browser' && r.page === page && r.interacted;
+    });
+  });
+  return retained.map(({ id, match, note }) => {
     const r = receipts.get(id);
     if (!r) throw Error('Missing or stale evidence. ' + options(receipts));
     // ID selects the authentic observation. Do not ask Pi to copy its output
@@ -174,7 +186,16 @@ export function checkpointTool(active) {
       delete turn.checkpointCall;
       try {
         turn.proposal = propose(s, turn, p, ctx);
-        return reply('Checkpoint submitted. Acceptance is determined after the turn settles.', true);
+        const trimmed =
+          p.result === 'working' &&
+          turn.proposal.checks.length < (p.evidence?.length || 0) + (p.citations?.length || 0);
+        return reply(
+          'Checkpoint submitted. Acceptance is determined after the turn settles.' +
+            (trimmed
+              ? ' Superseded before-interaction snapshot omitted; only current evidence retained.'
+              : ''),
+          true,
+        );
       } catch (e) {
         turn.corrections = (turn.corrections || 0) + 1;
         turn.correction = e.message;

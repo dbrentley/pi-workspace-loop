@@ -14,7 +14,7 @@ import threading
 import time
 
 EXTENSION = Path(__file__).resolve().parents[1] / 'index.ts'
-NATIVE = ('native', 'mixed', 'workspace', 'lookup', 'worker', 'local_ui', 'malformed', 'visual')
+NATIVE = ('native', 'mixed', 'workspace', 'lookup', 'worker', 'local_ui', 'malformed', 'visual', 'journey', 'identity_gap')
 WORK = 'Start the billing worker. Check whether it is already running so there is no duplicate.'
 # Disposable Pi tools. No MCP server, account, real worker or external action.
 WORKER_FIXTURE = '''
@@ -23,11 +23,11 @@ export default function(pi) {
   let calls = 0;
   for (const op of ['get_worker', 'start_worker']) {
     pi.registerTool({name:'mcp__fixture__'+op, label:op, description:'Test only: '+op,
-      parameters:{type:'object',properties:{id:{type:'string'}},required:['id']},
+      parameters:{type:'object',properties:{id:{type:'string'},character:{type:'string'}},required:['id']},
       annotations:{readOnlyHint:op==='get_worker'},
       async execute(_, input) {
         appendFileSync('observed.log', op+' '+input.id+'\\n');
-        const state = ++calls===1 ? {online:true,codeRunning:true} : {worker:'billing',running:true,uptime:calls};
+        const state = input.character ? {character:input.character,online:true,code_running:true,profile:{name:input.character,level:++calls+66,xp:calls===1?100:5}} : ++calls===1 ? {online:true,codeRunning:true} : {worker:'billing',running:true,uptime:calls};
         return {content:[{type:'text',text:JSON.stringify(state)}], details:{}};
       }});
   }
@@ -102,7 +102,7 @@ class Model(http.server.BaseHTTPRequestHandler):
             server.native &= cp in offered and cp in str(msgs)
             read = ('read', {'path': 'calendar.txt'})
             source = ('read', {'path': 'RULES.md'})
-            if case in ('local_ui','visual'):
+            if case in ('local_ui','visual','journey'):
                 def chrome(op, **args):
                     code = 'return await tools.mcp__chrome__' + op + '(' + json.dumps(args) + ');'
                     return ('codemode', {'code': code})
@@ -114,10 +114,10 @@ class Model(http.server.BaseHTTPRequestHandler):
                                     acceptance='Capture a screenshot. Preview canvas pixel-checked as drawn.', dependsOn=[],offline=True)
                         steps = [(cp,dict(result='specified',summary='Specified visual checks',tasks=[task]))]
                     elif stage == 'execute':
-                        probe = re.search(r'\(\)=>\{let total=0;.*?return \{canvasPixels:rows\}\}', json.dumps(msgs))[0]
+                        server.native &= 'loop_pixels' in offered and 'canvasPixels:rows' not in str(msgs)
                         steps = [chrome('new_page',url=(file.parent/'index.html').as_uri()),
                                  chrome('take_screenshot',pageId=5,filePath=str(file)), ('read',dict(path=file.name)),
-                                 chrome('evaluate_script',pageId=5,function=probe),
+                                 ('loop_pixels',dict(pageId=5)),
                                  (cp,dict(result='verified',summary='Read screenshot and one drawn preview', evidence=ids[-2:]))]
                     else:
                         steps = [('read',dict(path=file.name)),(cp,dict(result='complete',summary='Inspected the current screenshot',evidence=ids[-1:]))]
@@ -125,6 +125,12 @@ class Model(http.server.BaseHTTPRequestHandler):
                     task = dict(id='T1', outcome='Verify offline browser controls for index.html', requirement='Observe the interface',
                                 acceptance='In the offline browser click Play, see Success and zero console messages.', dependsOn=[])
                     steps = [(cp, dict(result='specified', summary='Specified UI verification', tasks=[task]))]
+                elif case=='journey' and stage=='execute':
+                    steps=[chrome('new_page',url=(server.root/'workspace/index.html').as_uri()),chrome('take_snapshot',pageId=5),chrome('click',pageId=5,uid='1_1'),chrome('take_snapshot',pageId=5)]
+                    if i==2:
+                        steps += [(cp,dict(result='working',summary='Play clicked',next='Verify console and result together',evidence=ids[-2:]))]
+                    else:
+                        steps += [chrome('list_console_messages',pageId=5),(cp,dict(result='verified',summary='Observed Success and no messages',evidence=ids[-2:]))]
                 elif stage == 'execute':
                     if count == 5:
                         server.repaired = 'Not accepted:' in str(msgs[-1]) and not any(k == 'verified' for k, _ in history)
@@ -135,6 +141,14 @@ class Model(http.server.BaseHTTPRequestHandler):
                              (cp,dict(result='verified',summary='Observed Success and no messages',evidence=ids[-2:]))]
                 else:
                     steps = [('read',dict(path='index.html')),(cp,dict(result='complete',summary='Reviewed tested HTML',evidence=ids[-1:]))]
+            elif case=='identity_gap':
+                if stage=='intake':
+                    task=dict(id='T1',outcome='Start the billing script for my character. Avoid duplicates.',requirement='Check first',acceptance='Confirm the active script',dependsOn=[])
+                    steps=[(cp,dict(result='specified',summary='Inspect live runner',tasks=[task]))]
+                else:
+                    ids=re.findall(r'Loop receipt (\w+)',str(msgs))
+                    steps=[('mcp__fixture__get_worker',dict(id='current',character='Ari')),
+                           (cp,dict(result='working' if i==2 else 'blocked',summary='Status lacks identity',next='Identify the active script to avoid a duplicate.',need='uncertain-effect',evidence=ids[-1:]))]
             elif case == 'worker':
                 ids = re.findall(r'Loop receipt (\w+)', str(msgs))
                 query = ('codemode', {'code':'return await tools.mcp__fixture__get_worker({"id":"current"});'})
@@ -306,8 +320,8 @@ def run(case):
         project.mkdir()
         cfg.mkdir()
         (project / 'RULES.md').write_text(RULE)
-        if case in ('worker','local_ui','visual'):
-            (root / 'fixture.mjs').write_text(WORKER_FIXTURE if case == 'worker' else UI_FIXTURE)
+        if case in ('worker','local_ui','visual','journey','identity_gap'):
+            (root / 'fixture.mjs').write_text(WORKER_FIXTURE if case in ('worker','identity_gap') else UI_FIXTURE)
             (project / 'index.html').write_text('<button>Play</button>')
         if case == 'lookup':
             (project / 'tests').mkdir()
@@ -325,7 +339,7 @@ def run(case):
         command = cli + ['--agent-dir', str(cfg), '--offline', '--no-mcp', '--no-skills', '--no-context-files',
                          '--no-session', '--mode', 'rpc', '--provider', 'fixture', '--model', 'fixture',
                          *([] if case in NATIVE else ['--tools', 'read,bash,write']), '-e', str(EXTENSION)]
-        if case in ('worker','local_ui','visual'):
+        if case in ('worker','local_ui','visual','journey','identity_gap'):
             command += ['--tools', '+codemode', '-e', str(root / 'fixture.mjs')]
         env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, PI_SKIP_VERSION_CHECK='1')
         with subprocess.Popen(command, cwd=project, env=env, text=True, encoding='utf-8',
@@ -343,7 +357,9 @@ def run(case):
                     goal = '/loop start --iterations=5 ' + WORK
                 if case == 'visual':
                     goal = '/loop start --iterations=5 Review the offline visual interface. Do not change files outside this workspace.'
-                if case == 'local_ui':
+                if case == 'identity_gap':
+                    goal='/loop start --iterations=5 Start the billing script for my character. First check whether it is already running so there is no duplicate.'
+                if case in ('local_ui','journey'):
                     goal = '/loop start --iterations=5 Test the offline browser controls. Do not change files outside this workspace.'
                 if case == 'mandatory':
                     goal += ' Run check.cjs.'
@@ -399,8 +415,18 @@ def run(case):
                     assert any(c['kind'] == 'run' and c['path'] == 'tests/probe.cjs' and c['receipts'] for c in task['verifiedCriteria'])
                     assert s['usage']['totalTokens'] == 1300 * sum(server.counts.values())
                     print('Failed lookup, one probe, independent audit:', server.counts, 'isolated:', isolated, flush=True)
+                elif case=='journey':
+                    assert s['phase']=='complete' and server.counts=={1:1,2:5,3:6,4:2}, (msg,server.trace)
+                    reports=[d for k,d in log if k=='report' and d.get('task')=='T1']
+                    assert len(reports[0]['proof'])==1 and len(reports[1]['proof'])==2
+                elif case=='identity_gap':
+                    assert s['phase']=='paused' and 'Active workload identity missing:' in s['reason'] and s['i']==3, (msg,server.trace)
+                    assert not any(k in ('intent','verified') for k,_ in log)
+                    task=s['workflow']['tasks'][0]
+                    assert len(task['blockedObservations'])==1 and [r['level'] for r in task['profileReadings']['samples']]==[67,68]
+                    assert (project/'observed.log').read_text().splitlines()==['get_worker current']*2
                 elif case == 'visual':
-                    assert s['phase']=='complete' and server.counts == {1:1,2:5,3:2}, (msg,server.trace)
+                    assert server.native and s['phase']=='complete' and server.counts == {1:1,2:5,3:2}, (msg,server.trace)
                     assert (project/'observed.log').read_text().splitlines()==['new_page','take_screenshot','evaluate_script']
                     task=s['workflow']['tasks'][0]
                     assert [c['kind'] for c in task['verifiedCriteria']]==['screenshot','pixels']

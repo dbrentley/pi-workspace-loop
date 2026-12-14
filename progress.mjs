@@ -3,6 +3,7 @@
 import { hash, record } from './ledger.mjs';
 import { localPath, invocation, testRunner } from './execution.mjs';
 import { version } from './evidence.mjs';
+import { chargeRoute } from './ui-routes.mjs';
 
 // Consecutive dispatches on the same task share bounded digests, not tool
 // results. No older receipt, pressure fence or permission crosses this path.
@@ -226,16 +227,26 @@ export function finishBatch(s, turn) {
   // never satisfy browser acceptance. Bound that detour, not real journeys.
   const w = turn.watch;
   if (w.ui) {
-    if (batch.interfaceChange) {
+    if (batch.interfaceChange && !batch.repeatedState) {
       w.blind = 0;
       w.uiDenials = 0;
     } else {
-      if (batch.denied) w.uiDenials = (w.uiDenials || 0) + 1;
+      if (batch.denied || batch.repeatedState || batch.failedControl || batch.repeatCapture)
+        w.uiDenials = (w.uiDenials || 0) + 1;
       if (w.uiDenials >= 2) {
         w.blind = (w.blind || 0) + Math.max(0.5, Math.min(1.5, batch.tokens / 24000));
         stats.pressure = Math.max(stats.pressure, w.blind);
       }
     }
+  }
+  chargeRoute(s, turn);
+  // Expensive attempts at a UI acceptance check must eventually produce a
+  // rendered observation. Do not let fresh helper files buy infinite turns.
+  if (w.ui) {
+    if (batch.measured || (batch.saved && !batch.repeatCapture)) w.offRouteTokens = 0;
+    else if (w.uiDenials || w.offRouteTokens) w.offRouteTokens = (w.offRouteTokens || 0) + batch.tokens;
+    if (w.offRouteTokens >= 160000)
+      stats.pressure = Math.max(stats.pressure, Math.min(9, Math.floor(w.offRouteTokens / 40000)));
   }
   const mode = stats.pressure >= 9 ? 'yield' : stats.pressure >= 4 ? 'focus' : 'work';
   if (mode === stats.mode) return;
@@ -254,6 +265,24 @@ export function guidance(s, turn) {
   if (!turn || turn.proposal || turn.version !== (s.goalVersion || 0)) return;
   const { stats, timeout, staleEdit, batch } = turn.watch;
   const hints = [];
+  if (batch.failedControl)
+    hints.push(
+      'The control did not respond. Changing the page ID or UID does not change this target. Inspect focus or overlays and switch controls.',
+    );
+  if (batch.repeatedState)
+    hints.push(
+      'Already observed that interface state. Continue on this tab toward a missing condition instead of restarting the journey.',
+    );
+  if (batch.saved)
+    hints.push(
+      'Actual screenshot saved at ' +
+        JSON.stringify(batch.saved) +
+        '. Read this image, not the requested extension.',
+    );
+  if (batch.repeatCapture)
+    hints.push(
+      'Duplicate screenshot bytes. Move to a different required state; do not rename or recapture the same frame.',
+    );
   if (turn.schemaRepair) {
     const ids = turn.seen.slice(-12).map((r) => r.digest);
     hints.push(

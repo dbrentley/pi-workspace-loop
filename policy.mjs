@@ -9,7 +9,7 @@ import { isolateTest, searchOnly } from './heal.mjs';
 import { invocation } from './execution.mjs';
 import { criteriaFor, invocationId } from './evidence.mjs';
 import { workload, boundWorkload, boundProgress, checkedStart } from './workload.mjs';
-import { browserCall, localBrowserAllowed, newWorkspaceFile } from './local-checks.mjs';
+import { browserCall, localBrowserAllowed, newWorkspaceFile, shotTargets } from './local-checks.mjs';
 import { probeCall, probeRestricted, visualChecks } from './visual.mjs';
 import { codeObservation, replayReason } from './recovery.mjs';
 import { offlineTask } from './scope.mjs';
@@ -38,6 +38,10 @@ export function policy(s, e, ctx, turn, tools) {
   // A prerequisite edit can invalidate the board mid-turn. It must never
   // relax the scope of the dispatch that issued that edit.
   const offline = turn.offline || offlineTask(s);
+  if (local?.op === 'take_screenshot' && destination != null && !shotTargets(local.args, cwd).length)
+    return block(
+      'Use a new absolute workspace screenshot path with explicit format and matching extension. The target or a possible format variant is unsafe or already exists. Inspect existing captures first.',
+    );
   const workspacePage = localBrowserAllowed(local, localPages, cwd);
   const active =
     s.workflow?.stage === 'execute' &&

@@ -4,6 +4,7 @@ import { designPrompt } from './design.mjs';
 import { flowPrompt } from './workflow.mjs';
 import { webMode, webPrompt } from './web.mjs';
 import { candidateLogs } from './local-checks.mjs';
+import { canvasProbe, probeRestricted } from './visual.mjs';
 import { offlineTask } from './scope.mjs';
 import { playbook } from './playbooks.mjs';
 import { workspaceOnly } from './boundary.mjs';
@@ -51,6 +52,16 @@ export function iterationPrompt(s, turn, cwd) {
     const active = s.workflow?.tasks.find((t) => t.id === turn.task);
     const browser =
       active && criteriaFor(s, active, cwd).some((c) => ['browser', 'screenshot', 'pixels'].includes(c.kind));
+    if (
+      active &&
+      !turn.inspectFirst &&
+      !s.reportRepair &&
+      !probeRestricted(s, active) &&
+      criteriaFor(s, active, cwd).some((c) => c.kind === 'pixels')
+    )
+      prompt += turn.pixels
+        ? '\nUse loop_pixels alone with {"pageId":N} on that tab. It runs the fixed measurement; never copy JavaScript.'
+        : `\nOnly this exact fixed evaluate_script function is supported with pageId and function as JSON: ${JSON.stringify(canvasProbe)}`;
     if (workspaceOnly(s))
       prompt +=
         '\nWorkspace-only: use built-in read/grep/find/ls and targeted edit/write. No external cleanup, implicit temp paths, arbitrary shell or custom inline code.' +

@@ -13,6 +13,7 @@ import { retryRoot } from './scheduling.mjs';
 import { taskGoal } from './scope.mjs';
 import { policy } from './policy.mjs';
 import { resultsText } from './results.mjs';
+import { profileReading, workload } from './workload.mjs';
 
 const original = 'Follow SPEC.md. Keep COVERAGE.md current. Do not start live gameplay during development.';
 const earlier = 'Use both cached inputs for the offline check; do not start live gameplay.';
@@ -395,6 +396,59 @@ test('a second authorized runtime query resolves a missing identity, but the aud
   assert.ok(!current.identityGap);
   assert.throws(() => verifyAudit(s, [first], [first], cwd), /running/);
   assert.doesNotThrow(() => verifyAudit(s, [second], [second], cwd));
+});
+
+test('saved level rollover is reported separately; only a current active script identifies the runner', (t) => {
+  const { s, current, cwd, verify } = board(t);
+  current.state = 'blocked';
+  current.proof = [];
+  delete current.verifiedCriteria;
+  const c = workload(s, current);
+  const sample = (level, xp, name = 'Aria') =>
+    observation(
+      { ...status, profile: { name, level, xp }, runtime: null },
+      query,
+      'mcp__game__get_character',
+    );
+  for (const r of [sample(67, 142331107), sample(68, 67452410), sample(69, 0, 'Other')]) {
+    profileReading(current, c, r, 2);
+    assert.throws(() => verify(r), /running/);
+  }
+  assert.match(
+    resultsText(s, cwd),
+    /level 67, 142331107 XP.*→ level 68, 67452410 XP.*Not live XP or runner identity/,
+  );
+  assert.ok(!JSON.stringify(current.profileReadings).includes('Aria'));
+  assert.doesNotThrow(() => verify(observation({ ...status, active_script_name: 'basic-leveling.js' })));
+  assert.throws(() => verify(observation({ ...status, active_script_name: 'other.js' })));
+  assert.throws(() =>
+    verify(observation({ ...status, active_script_name: 'basic-leveling.js', script: 'other' })),
+  );
+  assert.throws(() =>
+    verify(observation({ ...status, profile: { active_script_name: 'basic-leveling.js' } })),
+  );
+});
+
+test('Ada 141: explicit resume resets both exhausted methods without releasing a real permission hold', (t) => {
+  const { s, cwd, trip } = board(t);
+  s.i = 141;
+  s.workflow.tasks = [
+    { ...trip, id: 'T3', blocker: 'Four attempts without verified progress. Repeated tool failures on T3.' },
+    {
+      ...trip,
+      id: 'T4',
+      blocker:
+        'Controller stopped repeated investigation without progress on T4. No new authorization requested.',
+    },
+    { ...trip, id: 'T5', blocker: 'Permission/input needed: private file.' },
+  ];
+  const a = continueRun(s, '', cwd);
+  scheduleTask(a);
+  assert.equal(a.workflow.active, 'T3');
+  assert.deepEqual(
+    a.workflow.tasks.map((v) => v.state),
+    ['doing', 'todo', 'blocked'],
+  );
 });
 
 test('activation checks apply to named workers generally, not a question, a simulation or a prohibition', (t) => {
