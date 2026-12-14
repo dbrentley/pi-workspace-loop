@@ -12,7 +12,7 @@ import { hash, record } from './ledger.mjs';
 import { proofOf, readCoverage, resolveChecks, verifyLegacy } from './evidence.mjs';
 export { hash, store } from './ledger.mjs';
 export { receipt, proofOf } from './evidence.mjs';
-export const coreVersion = '3.0.7';
+export const coreVersion = '3.0.8';
 const suspect =
   /(?:-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{8,}|\bBearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|:\/\/[^\s/]+:[^\s/]+@)/i;
 class ReportError extends Error {}
@@ -269,19 +269,38 @@ export function pauseNotice(s) {
       brief(reason.slice('No runnable tasks: '.length)),
       'No permission change is needed. Inspect /loop history, then retry with: ' + resume,
     );
-  if (reason.includes('Active workload identity missing:'))
+  if (reason.includes('Active workload identity missing:')) {
+    const tasks = s.workflow?.tasks || [];
+    const task = tasks.find(
+      (t) =>
+        t.state === 'blocked' &&
+        t.identityGap?.revision === (s.goalVersion || 0) &&
+        t.blocker?.startsWith('Active workload identity missing:') &&
+        reason.includes(t.id + ' ('),
+    );
+    const optional =
+      task?.operatorRevision &&
+      /^T[1-9]\d*$/.test(task.id) &&
+      task.outcome === s.goalAmendments?.[task.operatorRevision - 1] &&
+      tasks.length > 1 &&
+      !tasks.some((t) => t.dependsOn?.includes(task.id)) &&
+      !task.dependsOn?.length &&
+      !limit;
     return card(
       'Cannot rule out a duplicate.',
       brief(reason.slice(reason.indexOf('Active workload identity missing:'))),
-      ...(s.workflow?.tasks || [])
-        .filter(
-          (t) =>
-            t.state === 'blocked' && t.identityGap?.revision === (s.goalVersion || 0) && t.identityGap.detail,
-        )
-        .slice(0, 1)
-        .map((t) => brief(t.identityGap.detail)),
+      ...(task?.identityGap.detail ? [brief(task.identityGap.detail)] : []),
+      ...(task?.blockedObservations?.length
+        ? [task.id + ' inconclusive receipts: ' + task.blockedObservations.join(', ')]
+        : []),
       'See /loop results for observations. When a read-only identity check is available, run: ' + resume,
+      ...(optional
+        ? [
+            `Only to withdraw ${task.id} (not verified) and continue the remaining scope without changing the runner: /loop resume Cancel ${task.id}.`,
+          ]
+        : []),
     );
+  }
   if (/^No runnable tasks:/.test(reason))
     return card(
       brief(reason.slice('No runnable tasks: '.length)),

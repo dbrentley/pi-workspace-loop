@@ -133,6 +133,13 @@ export function resultsText(s, cwd) {
             cwd,
           ),
         );
+      else if (b.reason === 'superseded' && t.state === 'blocked' && t.identityGap)
+        prior.add(
+          `Withdrawn ${t.id} (not verified): ${line(t.outcome)}` +
+            (t.blockedObservations?.length
+              ? ' Inconclusive receipts: ' + t.blockedObservations.join(', ')
+              : ''),
+        );
   for (const t of f?.tasks || [])
     if (t.state !== 'verified' && t.previous)
       prior.add(proofCard('Historical — recheck ' + t.id, t.previous.summary, t.previous.proof, cwd));

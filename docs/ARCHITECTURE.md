@@ -1,4 +1,4 @@
-# Workspace Loop 3.0.7 — design contract
+# Workspace Loop 3.0.8 — design contract
 
 **One goal in, one audited result out.** Follow an actionable specification. For an idea, choose reversible defaults and produce something worth reacting to. `/loop design` ends at a reviewed document. Neither a plan nor a green task board is delivery.
 
@@ -32,6 +32,10 @@ Keep the workspace SQLite path and transactional run snapshot + redacted events.
 A batch with less than a quarter new read content or no useful observation adds 1–3 pressure units depending on reported tokens (one when unknown). New coverage pays down two units when the recent eight-batch volume supports it. A tiny novel range between large repeats cannot reset a stalled search. Changed file images and distinct successful direct checks clear pressure. These are scheduling signals, never verification. At four units the next provider context gets a focused instruction. At nine, Pi can submit a standalone checkpoint, but further workspace calls get terminating refusals. This closes a route without aborting the agent or overriding an operator cancellation. If Pi cannot apply the fence, e.g. repeated schema failures before the tool hook, the controller explicitly stops rather than requesting unlimited responses. These thresholds do not impose an overall time, iteration or token limit. No supervisor callback can run inside an indefinitely hung provider/tool call.
 
 `boundary.mjs` rejects ambiguous, outside or linked named output targets. For a recognized workspace-only restriction, `policy.mjs` allows narrow observations, scoped local browser operations and actually wrapped test recipes instead of trying to parse arbitrary scripts for dangerous paths. This does not guarantee the behavior of third-party tools or prevent filesystem races. `verification.mjs` preserves exact-edit mismatches and rejects recognized masked timeout failures. Neither a timeout nor a failed patch confirms the absence of side effects.
+
+### Unresolved activation in 3.0.8
+
+An unnamed active runner is an unresolved external dependency, not permission to take over. When the reported blocker matches an independent, separately added operator task, the pause card can present withdrawal alongside retry. Only explicit steering changes scope. Legacy tasks can store the entire amendment as their outcome: when retiring one, separate action clauses from standalone prohibitions and constraints before removing instructions or collecting canceled paths. Retain the blocked record and inconclusive receipts in history, not as evidence of success. A remaining fully verified board goes to audit, not completion.
 
 ### Workload status on resume in 3.0.7
 

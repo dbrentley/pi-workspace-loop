@@ -147,9 +147,18 @@ export function amendGoal(s, note, cwd = process.cwd()) {
   const hasConflict = (t) =>
     targeted.has(t.id) || matches([t.outcome, t.acceptance].join(' ')) || canceledText(t.outcome);
   const removed = (f?.tasks || []).filter(hasConflict);
+  // Legacy tasks can contain the entire operator amendment. Keep independent
+  // restrictions in place, including any paths that they protect.
+  const actionClauses = (t) =>
+    clauses(t.outcome).filter(
+      (v) =>
+        steerKind(v) !== 'constraint' &&
+        !/^(?:please\s+)?(?:do not\b|don't\b|never\b|must not\b|no\s+|without\b)/i.test(v),
+    );
   if (removed.length) {
     (f.history ??= []).push({ revision, reason: 'superseded', tasks: structuredClone(removed) });
-    for (const t of removed) if (targeted.has(t.id)) for (const p of files(t.outcome, cwd)) banned.add(p);
+    for (const t of removed)
+      if (targeted.has(t.id)) for (const p of actionClauses(t).flatMap((v) => files(v, cwd))) banned.add(p);
     retire(
       f,
       removed.map((v) => v.id),
@@ -160,12 +169,7 @@ export function amendGoal(s, note, cwd = process.cwd()) {
     (s.retiredRequirements ??= []).push(...canceled.map((v) => ({ ...v, revision })));
     s.requirements = s.requirements.filter((v) => !banned.has(v.path));
   }
-  const superseded = new Set(
-    removed
-      .flatMap((t) => clauses(t.outcome))
-      .filter((v) => steerKind(v) !== 'constraint')
-      .map(key),
-  );
+  const superseded = new Set(removed.flatMap(actionClauses).map(key));
   const retained = before.filter((v) => !matches(v) && !canceledText(v) && !superseded.has(key(v)));
   // Keep independent obligations in a compound sentence (e.g. run A and B).
   for (const req of s.requirements || [])

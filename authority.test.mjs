@@ -488,6 +488,40 @@ test('Shelly 667: dashboard and list profile observations cannot impersonate a l
     assert.throws(() => verify(r), /running/);
 });
 
+test('Shelly 669: withdrawing an optional activation keeps independent limits, not a grant or success', (t) => {
+  const { s, cwd, current, trip } = board(t);
+  s.workflow.tasks = [current, trip];
+  Object.assign(current, {
+    state: 'blocked',
+    proof: [],
+    identityGap: {
+      revision: 2,
+      attempt: 1,
+      methods: [observer],
+      detail: 'CODE reported running without a confirmed matching script.',
+    },
+    blockedObservations: ['c0f9aab66e61fd86'],
+    blocker: 'Active workload identity missing: need a named runner.',
+  });
+  delete current.verifiedCriteria;
+  s.reason = 'No runnable tasks: T24 (0 downstream tasks waiting): ' + current.blocker;
+  const x = continueRun(s, 'Cancel T24.', cwd);
+  assert.match(x.goal, /Do not deploy or expand permissions/);
+  assert.match(x.goal, /keep development tests offline/i);
+  assert.doesNotMatch(x.goal, /basic leveling|no duplicate/i);
+  assert.ok(!x.workflow.tasks.some((v) => v.id === 'T24'));
+  assert.equal(x.workflow.history.at(-1).tasks[0].state, 'blocked');
+  assert.ok(x.workflow.tasks.some((v) => v.id === 'T13'));
+  assert.match(resultsText(x, cwd), /Withdrawn T24 \(not verified\).*c0f9aab66e61fd86/);
+  const notice = pauseNotice(s);
+  assert.match(notice, /c0f9aab66e61fd86/);
+  assert.match(notice, /\/loop resume Cancel T24\./);
+  assert.match(notice, /not verified/i);
+  assert.ok(continueRun(s, '', cwd).workflow.tasks.some((v) => v.id === 'T24'));
+  delete current.operatorRevision;
+  assert.doesNotMatch(pauseNotice(s), /Cancel T24/);
+});
+
 test('Shelly 668: an unannotated client bridge is not a duplicate start or a safe observation', (t) => {
   const { s, cwd, current } = board(t);
   s.workflow.active = current.id;
