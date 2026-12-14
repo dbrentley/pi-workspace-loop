@@ -27,7 +27,15 @@ import {
   refreshSources,
   deferExhausted,
 } from './workflow.mjs';
-import { browserCall, trackLocalPage, shotTargets, savedShot } from './local-checks.mjs';
+import { randomUUID } from 'node:crypto';
+import {
+  browserCall,
+  trackLocalPage,
+  shotTargets,
+  savedShot,
+  captureTool,
+  captureName,
+} from './local-checks.mjs';
 import { projectLoopContext, contextBudget } from './context.mjs';
 import { offlineTask } from './scope.mjs';
 import { steerKind } from './steering.mjs';
@@ -44,6 +52,7 @@ import {
 import {
   failureOf,
   operationGuard,
+  priorPageErrors,
   prepareRecovery,
   recoverable,
   bindLegacyGuards,
@@ -58,7 +67,7 @@ import { probeCall, probeRestricted, visualChecks, pixelTool, pixelName } from '
 import { invocation } from './execution.mjs';
 import { record } from './ledger.mjs';
 import { checkpointName, checkpointTool } from './checkpoint.mjs';
-import { clickRoute, exhausted, changeTarget, noteClick, observeUI } from './ui-routes.mjs';
+import { clickRoute, exhausted, changeTarget, noteClick, observeUI, actionOnPage } from './ui-routes.mjs';
 import { profileReading } from './workload.mjs';
 import {
   denyRoute,
@@ -73,7 +82,7 @@ import {
 } from './supervisor.mjs';
 export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
-const controllerVersion = '3.0.4';
+const controllerVersion = '3.0.5';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -91,22 +100,22 @@ export function registerLoop(pi, openStore = store) {
   const pages = new Map(),
     localPages = new Map(),
     interactions = new Set();
+  pi.registerTool?.(captureTool(() => ({ s, turn })));
   pi.registerTool?.(pixelTool(() => ({ s, turn })));
   pi.registerTool?.(checkpointTool(() => ({ s, turn, ctx })));
-  let addedPixels = false;
-  function pixelAccess(enable) {
+  const addedTools = new Set();
+  function visualAccess(name, enable) {
     if (!pi.getActiveTools || !pi.setActiveTools) return false;
     const names = pi.getActiveTools();
     if (!enable) {
-      if (addedPixels && names.includes(pixelName)) pi.setActiveTools(names.filter((n) => n !== pixelName));
-      addedPixels = false;
+      if (addedTools.delete(name) && names.includes(name)) pi.setActiveTools(names.filter((n) => n !== name));
       return false;
     }
-    if (names.includes(pixelName)) return true;
-    if (!pi.getAllTools().some((t) => t.name === pixelName)) return false;
-    pi.setActiveTools([...names, pixelName]);
-    addedPixels = pi.getActiveTools().includes(pixelName);
-    return addedPixels;
+    if (names.includes(name)) return true;
+    if (!pi.getAllTools().some((t) => t.name === name)) return false;
+    pi.setActiveTools([...names, name]);
+    if (pi.getActiveTools().includes(name)) addedTools.add(name);
+    return addedTools.has(name);
   }
   // Activate only our own reporting tool. Pi still enforces its tool allowlist.
   let activated = false;
@@ -173,7 +182,8 @@ export function registerLoop(pi, openStore = store) {
     diagnostic = undefined;
     priorWork = undefined;
     localPages.clear();
-    pixelAccess(false);
+    visualAccess(pixelName, false);
+    visualAccess(captureName, false);
     reporting(false);
   }
   function interrupt() {
@@ -272,7 +282,15 @@ export function registerLoop(pi, openStore = store) {
       cache = undefined;
       watchWork(s, turn, priorWork);
       const task = s.workflow?.tasks.find((t) => t.id === turn.task);
-      turn.pixels = pixelAccess(
+      const shot =
+        task &&
+        turn.native &&
+        !inspectFirst &&
+        !s.reportRepair &&
+        visualChecks(task).find((c) => c.kind === 'screenshot' && !c.existing);
+      if (visualAccess(captureName, !!shot)) turn.capture = shot;
+      turn.pixels = visualAccess(
+        pixelName,
         !!(
           task &&
           turn.native &&
@@ -459,6 +477,7 @@ export function registerLoop(pi, openStore = store) {
       turn.batchMayMutate = false;
       delete turn.checkpointCall;
       delete turn.pixelCall;
+      delete turn.captureCall;
       delete turn.requestedCheckpoint;
       delete turn.lookup;
       delete turn.scoped;
@@ -478,6 +497,19 @@ export function registerLoop(pi, openStore = store) {
       };
     if (turn.proposal || (turn.cutout && e.toolName !== checkpointName))
       return { block: true, terminate: true, reason: 'Work session closed. Await settlement.' };
+    if (e.toolName === captureName) {
+      if (
+        !turn.capture ||
+        e.parentToolCallId ||
+        turn.batchSize > 1 ||
+        turn.batchCalls ||
+        turn.captureCall ||
+        turn.localPages.get(e.input?.pageId)?.task !== turn.task
+      )
+        return { block: true, reason: 'Use loop_capture alone on this task’s scoped workspace page.' };
+      turn.captureCall = e.toolCallId;
+      return;
+    }
     if (e.toolName === pixelName) {
       if (
         !turn.pixels ||
@@ -492,6 +524,11 @@ export function registerLoop(pi, openStore = store) {
       return;
     }
     if (e.toolName === checkpointName) {
+      if (turn.investigating)
+        return {
+          block: true,
+          reason: 'Read-only recovery. Finish with one plain-text finding instead of a checkpoint.',
+        };
       if (!turn.native || e.parentToolCallId || turn.batchCalls || turn.batchSize > 1 || turn.checkpointCall)
         return {
           block: true,
@@ -540,7 +577,12 @@ export function registerLoop(pi, openStore = store) {
       const key = JSON.stringify(call);
       if (call.op === 'take_screenshot' && e.toolName === call.name && call.args.filePath)
         turn.shot = { id: e.toolCallId, key, targets: shotTargets(call.args, ctx.cwd) };
-      if (turn.batchCalls === 1 && (!e.parentToolCallId || (turn.pixels && probeCall(browserCall(e)))))
+      if (
+        turn.batchCalls === 1 &&
+        (!e.parentToolCallId ||
+          (turn.pixels && probeCall(call)) ||
+          (turn.capture && call.op === 'take_screenshot'))
+      )
         turn.scoped = { id: e.toolCallId, key, before: turn.seen };
       else if (turn.batchCalls === 2 && e.parentToolCallId === turn.scoped?.id && turn.scoped?.key === key)
         turn.scoped.child = e.toolCallId;
@@ -551,6 +593,8 @@ export function registerLoop(pi, openStore = store) {
     turn.possiblyChanged = true;
     turn.missing.clear();
     const guard = { ...operationGuard(e, ctx.cwd), task: turn.task };
+    const session = decision.scoped && localPages.get(browserCall(e).args.pageId)?.session;
+    if (session) guard.session = session;
     if (
       guard.inspection &&
       e.toolName === 'bash' &&
@@ -617,7 +661,7 @@ export function registerLoop(pi, openStore = store) {
     }
     const { toolName: name, input } = e,
       local = browserCall(e);
-    if (name === checkpointName || name === pixelName) return;
+    if (name === checkpointName || name === pixelName || name === captureName) return;
     // A successful code-mode wrapper can contain a failed browser child.
     // Trust only the child for interaction state when both hooks fired.
     if (local && name === local.name && e.parentToolCallId)
@@ -633,9 +677,29 @@ export function registerLoop(pi, openStore = store) {
         interactions.delete(local.args.pageId);
       }
       const opened = trackLocalPage(local, e, localPages, ctx.cwd);
-      if (opened != null) interactions.delete(opened);
-      if (!e.isError && ['click', 'press_key', 'fill', 'drag'].includes(local.op))
-        interactions.add(local.args.pageId);
+      if (opened != null) {
+        interactions.delete(opened);
+        const grant = localPages.get(opened);
+        Object.assign(grant, {
+          session: randomUUID(),
+          task: turn.task,
+          priorErrors: priorPageErrors(s, opened, grant.namespace),
+        });
+      }
+      if (['click', 'press_key', 'fill', 'drag'].includes(local.op)) {
+        const grant = localPages.get(local.args.pageId);
+        // Older transports may expose only the literal result text. A
+        // wrapper completion header alone never establishes interaction.
+        const wrappedSuccess =
+          name === 'codemode' &&
+          e.content?.length === 1 &&
+          /^(?:Successfully (?:clicked|pressed)|Clicked|Pressed)\b[^\r\n]*$/i.test(e.content[0].text || '') &&
+          !/error|fail|timeout/i.test(e.content[0].text);
+        const failed = e.isError || (name === 'codemode' && grant && !wrappedSuccess);
+        actionOnPage(grant, local, turn.task, failed);
+        if (failed) interactions.delete(local.args.pageId);
+        else interactions.add(local.args.pageId);
+      }
     }
     const sandbox = turn.wrappers.get(e.toolCallId),
       confined = !!sandbox && sandbox.wrapped === input?.command;
@@ -715,7 +779,7 @@ export function registerLoop(pi, openStore = store) {
         if (!repeatedMethod(turn, 'repeatCapture', stamp))
           turn.watch.batch.interfaceChange = turn.watch.batch.observed = true;
         record(s, 'capture', { task: turn.task, path, stamp });
-        turn.watch.batch.saved = path;
+        turn.shot.saved = turn.watch.batch.saved = path;
       }
     }
     observeResult(s, turn, e, ctx.cwd, confined ? sandbox.cmd : undefined, local);
@@ -749,12 +813,12 @@ export function registerLoop(pi, openStore = store) {
         const prior = (turn.supersededUI ??= new Map());
         for (const r of scope.before)
           if (r.kind === 'browser' && r.page === local.args.pageId) {
-            prior.set(r.digest, r.page);
+            prior.set(r.digest, { page: r.page, session: r.session });
             if (prior.size > 32) prior.delete(prior.keys().next().value);
           }
       }
       turn.seen =
-        scoped && !e.parentToolCallId
+        scoped && (!e.parentToolCallId || turn.shot?.saved)
           ? scope.before.filter((r) => (r.kind === 'read' || r.isolated) && reusable(r, ctx.cwd))
           : [];
       return;
@@ -845,6 +909,7 @@ export function registerLoop(pi, openStore = store) {
       );
     if (!r) return;
     if (!child) {
+      if (file?.session) r.session = file.session;
       if (e.parentToolCallId) r.parent = e.parentToolCallId;
       if (r.image) r.imageCall = e.toolCallId;
       if (localRead || observation?.name) r.name = 'codemode';

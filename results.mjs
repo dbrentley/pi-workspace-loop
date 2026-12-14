@@ -141,11 +141,18 @@ export function resultsText(s, cwd) {
       ? (historical(s, cwd) ? 'Historical completion — evidence changed: ' : 'complete: ') + line(s.goal)
       : 'Results so far — ' + s.phase;
   const unfinished = (f?.tasks || [])
-    .filter((t) => t.state !== 'verified' && (t.usage || t.blockedObservations?.length || t.profileReadings))
+    .filter(
+      (t) =>
+        t.state !== 'verified' &&
+        (t.usage || t.blockedObservations?.length || t.profileReadings || t.browserProgress),
+    )
     .map((t) =>
       [
         `${t.id} (${t.state})${t.usage ? ': ' + usageLine(t.usage) : ''}`,
         profileLine(t, s.goalVersion || 0),
+        t.browserProgress?.revision === (s.goalVersion || 0) &&
+          'Partial browser checks (not verification): ' +
+            t.browserProgress.steps.map((x) => `${x.kind} [${x.id}]`).join(', '),
         t.state === 'blocked' &&
           t.blockedObservations?.length &&
           'Inconclusive observations: ' + t.blockedObservations.join(', '),

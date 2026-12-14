@@ -76,12 +76,18 @@ function checksFor(p, turn, cwd) {
   // partial progress only, keep the cited current successor on that page.
   // Never drop an unknown ID, explicit quotation or completion requirement.
   const retained = items.filter(({ id, match, note }) => {
-    const page = turn.supersededUI?.get(id);
-    if (!page || p.result !== 'working' || receipts.has(id) || match !== undefined || note !== undefined)
+    const before = turn.supersededUI?.get(id);
+    if (
+      !before?.session ||
+      p.result !== 'working' ||
+      receipts.has(id) ||
+      match !== undefined ||
+      note !== undefined
+    )
       return true;
     return !items.some((item) => {
       const r = receipts.get(item.id);
-      return r?.kind === 'browser' && r.page === page && r.interacted;
+      return r?.kind === 'browser' && r.page === before.page && r.session === before.session && r.interacted;
     });
   });
   return retained.map(({ id, match, note }) => {

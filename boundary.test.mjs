@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { policy } from './policy.mjs';
 import { start } from './core.mjs';
 import { revise } from './commands.mjs';
-import { browserCall, shotTargets, savedShot } from './local-checks.mjs';
+import { browserCall, shotTargets, savedShot, capturePath, captureTool } from './local-checks.mjs';
 import { canvasProbe, pixelTool } from './visual.mjs';
 
 const restriction = 'Do not publish or change files outside this workspace.';
@@ -144,6 +144,54 @@ test('only the exact legacy backtick probe is recognized, not interpolation or a
     valid.replace('17', '17,"args":[]'),
   ])
     assert.ok(!call(bad));
+});
+
+test('a literal browser result may be returned via one local binding, never an expression or second action', () => {
+  const parse = (code) => browserCall({ toolName: 'codemode', input: { code } });
+  const invoke = 'await tools.mcp__chrome__press_key({"pageId":6,"key":"g"})';
+  assert.deepEqual(parse(`const r = ${invoke}; return r;`), parse(`return ${invoke};`));
+  for (const code of [
+    `const r = ${invoke}; return other;`,
+    `const r = ${invoke}; ${invoke}; return r;`,
+    `const r = ${invoke}; return r.value;`,
+    `const r = ${invoke}; return r; other()`,
+    `const r = ${invoke.replace('6', 'other()')}; return r;`,
+  ])
+    assert.equal(parse(code), null);
+});
+
+test('automatic captures stay in the requested directory and do not overwrite earlier frames', async (t) => {
+  const { cwd, root } = fixture(t);
+  mkdirSync(path.join(cwd, 'shots'));
+  const first = path.join(cwd, 'shots', 'it7-build.png');
+  assert.equal(capturePath(cwd, 'shots/it7-', 'build'), first);
+  writeFileSync(first, 'protected');
+  const next = capturePath(cwd, 'shots/it7-', 'build');
+  assert.equal(path.dirname(next), path.dirname(first));
+  assert.match(path.basename(next), /^it7-build-[a-f0-9-]+\.png$/);
+  symlinkSync(path.join(root, 'other'), path.join(cwd, 'linked'), 'junction');
+  for (const prefix of ['linked/it-', '../', '/tmp/', 'missing/'])
+    assert.ok(!capturePath(cwd, prefix, 'build'));
+  for (const scene of ['../write', 'a/b', 'x.png', '..', 'x\\y', '']) assert.ok(!capturePath(cwd, '', scene));
+  const page = { task: 'T1', session: 'one', namespace: 'mcp__chrome__' };
+  const turn = { capture: {}, version: 0, task: 'T1', captureCall: 'id', localPages: new Map([[1, page]]) };
+  const s = { goalVersion: 1 };
+  const tool = captureTool(() => ({ s, turn }));
+  const ctx = {
+    cwd,
+    tools: [{ name: 'mcp__chrome__take_screenshot' }],
+    executeTool() {
+      assert.fail('stale grant');
+    },
+  };
+  const run = () => tool.execute('id', { pageId: 1, scene: 'build' }, undefined, null, ctx);
+  await run();
+  s.goalVersion = 0;
+  turn.task = 'T2';
+  await run();
+  turn.task = 'T1';
+  turn.cutout = 'investigation';
+  await run();
 });
 
 test('pixel tool has no independent browser authority and cannot run after steering', async () => {

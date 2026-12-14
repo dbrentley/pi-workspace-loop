@@ -56,9 +56,41 @@ export function noteClick(s, t, turn, e, call) {
 
 // Within the same task/version, new tabs, generated selectors, timing headers
 // and repeated title screens aren't new states. No raw page data on disk.
+// A successful scoped action earns no credit by itself. Consume the first
+// subsequent snapshot once, and ignore selector, numeric HUD and clock churn.
+export function actionOnPage(grant, call, task, failed) {
+  if (!grant?.session || !['click', 'press_key'].includes(call?.op)) return;
+  const key = call.op === 'click' ? grant.labels?.get(call.args.uid) : call.args.key;
+  delete grant.pendingStep;
+  if (!failed && key && grant.view && grant.task === task)
+    grant.pendingStep = { before: grant.view, action: hash(JSON.stringify([call.op, key])), task };
+  delete grant.view;
+}
 export function observeUI(s, t, turn, r, call, grant) {
   if (!t || !turn.watch.ui || !grant?.version || turn.version !== (s.goalVersion || 0)) return;
-  if (r.kind === 'browser' && call?.op === 'take_snapshot') grant.labels = labels(r.body, grant);
+  if (r.kind === 'browser' && call?.op === 'take_snapshot') {
+    grant.labels = labels(r.body, grant);
+    const view = hash(
+      r.body
+        .replace(/\buid=\d+_\d+/g, '')
+        .replace(/\d+(?:[.,:]\d+)*/g, '#')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    );
+    const step = grant.pendingStep;
+    delete grant.pendingStep;
+    grant.view = view;
+    if (
+      step &&
+      grant.session &&
+      step.task === t.id &&
+      grant.task === t.id &&
+      step.before !== view &&
+      r.interacted
+    ) {
+      r.uiStep = { action: step.action, view, session: grant.session };
+    }
+  }
   if (!['pixels', 'browser'].includes(r.kind)) return;
   const body = r.body
     .replace(/^Script completed\s+Wall time [\d.]+ seconds\s+Output:\s*/, '')
@@ -73,7 +105,7 @@ export function observeUI(s, t, turn, r, call, grant) {
     return;
   }
   history.states = [...history.states, key].slice(-32);
-  if (r.interacted || r.rows) turn.watch.batch.measured = true;
+  if (r.uiStep || r.rows) turn.watch.batch.measured = true;
 }
 
 // Carry only the cost of a demonstrably circular UI route. A successful

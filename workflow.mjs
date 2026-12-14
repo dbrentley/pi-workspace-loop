@@ -13,6 +13,7 @@ import { visualGuide } from './visual.mjs';
 import {
   outputs,
   verifyTask,
+  browserProgress,
   criteriaFor,
   classifyCitations,
   verifyAudit,
@@ -390,6 +391,10 @@ function workOrder(s, t, cwd) {
     t.failedControls?.revision === (s.goalVersion || 0) &&
       t.failedControls.keys.length &&
       'An earlier control did not respond. A new tab is not a new tactic. Inspect overlays, choose another visible equivalent or use keyboard focus with Tab and Enter, then verify the resulting state. Respect pending effects.',
+    t.browserProgress?.revision === (s.goalVersion || 0) &&
+      'Browser milestones (history only; not current proof): ' +
+        t.browserProgress.steps.map((x) => x.kind + ' ' + x.id).join(', ') +
+        '. Continue the next unmet step. Do not replay earlier steps solely to report progress.',
     visualGuide(s, t, checks),
     browser &&
       !s.reportRepair &&
@@ -817,6 +822,7 @@ export function finishWorkflow(s, r, seen, env) {
       ...env,
       completing,
       verifiedTransition: completing,
+      partialProgress: (hits) => browserProgress(t, checks, hits, s.goalVersion || 0),
       criterion: t.id,
       documents: checks.filter((c) => c.kind === 'file').map((c) => c.path),
       targets: [

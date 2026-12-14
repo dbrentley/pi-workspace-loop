@@ -138,6 +138,23 @@ export function operationGuard(e, cwd) {
     ...(inspection ? { inspection: true } : {}),
   };
 }
+// A Chrome process can reuse tab numbers. Bind only already-set-aside,
+// identified click/key errors to the history predating this observed open.
+// An unknown, pending, exact or subsequently failed action still wins.
+export function priorPageErrors(s, pageId, namespace) {
+  const prior = new Set(),
+    resource = hash(String(pageId));
+  for (let hold = s.quarantine; hold; hold = hold.previous)
+    for (const op of hold.journal?.operations || [])
+      if (
+        op.result === 'error' &&
+        op.resource === resource &&
+        op.fingerprint &&
+        [namespace + 'click', namespace + 'press_key'].includes(op.tool)
+      )
+        prior.add(op.fingerprint);
+  return prior;
+}
 export function replayReason(s, e, cwd, isolated, observation = false, localScope) {
   const guard = operationGuard(e, cwd);
   const blocked =
@@ -170,7 +187,23 @@ export function replayReason(s, e, cwd, isolated, observation = false, localScop
       // A newly opened tab can reuse a numeric ID from another browser
       // process. A different action there is not the previous click. Exact
       // identities, errors, missing results and explicit prohibitions still win.
-      if (localScope === 'fresh-page' && op.result === 'returned' && op.fingerprint && op.resource) continue;
+      if (
+        (localScope === 'fresh-page' || localScope?.session) &&
+        op.result === 'returned' &&
+        op.fingerprint &&
+        op.resource
+      )
+        continue;
+      if (
+        localScope?.session &&
+        op.result === 'error' &&
+        op.session !== localScope.session &&
+        op.tool === e.toolName &&
+        op.resource === guard.resource &&
+        op.fingerprint &&
+        localScope.priorErrors?.has(op.fingerprint)
+      )
+        continue;
       // An observation may bypass an unknown same-tool fallback, never an
       // exact recorded replay. A tool's current annotations can change.
       if (

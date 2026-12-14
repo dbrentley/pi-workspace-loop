@@ -9,6 +9,8 @@ import { selectTask, validateTasks, sourcesFor } from './workflow.mjs';
 import { registerLoop } from './controller.mjs';
 import { canvasProbe, visualChecks, pixelRows } from './visual.mjs';
 import { chargeRoute, observeUI } from './ui-routes.mjs';
+import { operationGuard } from './recovery.mjs';
+import * as evidence from './evidence.mjs';
 
 function run(t, configure, native = false) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1800000000000 });
@@ -997,7 +999,12 @@ test('UI pressure crosses handoffs but a new measured interaction earns a fresh 
       s,
       task,
       turn,
-      { kind: 'browser', interacted: true, body: `uid=${i}_94 button "${body}"` },
+      {
+        kind: 'browser',
+        interacted: true,
+        uiStep: { action: 'click', view: body },
+        body: `uid=${i}_94 button "${body}"`,
+      },
       { op: 'take_snapshot' },
       grant,
     );
@@ -1013,7 +1020,7 @@ test('UI pressure crosses handoffs but a new measured interaction earns a fresh 
   assert.equal(task.uiHistory.debt, 2);
 });
 
-function uiRun(t) {
+function uiRun(t, configure) {
   let url;
   const f = run(
     t,
@@ -1025,6 +1032,7 @@ function uiRun(t) {
         acceptance: 'Click a button in a browser. Check the resulting state.',
       });
       url = pathToFileURL(path.join(cwd, 'index.html')).href;
+      configure?.(s, cwd);
     },
     true,
   );
@@ -1036,6 +1044,122 @@ function uiRun(t) {
     },
   });
 }
+
+test('Ada 144/148: a reused page number is not the identity of a failed click', async (t) => {
+  const name = 'mcp__chrome__click';
+  const f = uiRun(t, (s, cwd) => {
+    const op = (pageId, uid, result) => ({
+      tool: name,
+      result,
+      ...operationGuard({ toolName: name, input: { pageId, uid } }, cwd),
+    });
+    s.quarantine = {
+      journal: { operations: [op(4, 'old', 'error'), op(5, 'old', 'error'), op(6, 'old', 'pending')] },
+    };
+    s.doNotReplay = [op(7, '7_89').fingerprint];
+  });
+  await f.cmd('resume');
+  f.enter();
+  for (const pageId of [4, 5, 6, 7]) f.page(pageId, `${pageId}_89`, 'Play');
+  assert.ok(f.call(name, { pageId: 4, uid: 'old' }).gate?.block);
+  assert.ok(f.call(name, { pageId: 6, uid: '6_89' }).gate?.block);
+  f.tool('read', { path: 'index.html' }, 'UI');
+  assert.ok(f.call(name, { pageId: 7, uid: '7_89' }).gate?.block);
+  const input = { pageId: 4, uid: '4_89' };
+  const { event, gate } = f.call('codemode', {
+    code: `return await tools.${name}(${JSON.stringify(input)});`,
+  });
+  assert.ok(!gate?.block, gate?.reason);
+  const child = { toolCallId: 'play', parentToolCallId: event.toolCallId, toolName: name, input };
+  assert.ok(!f.emit('tool_call', child)?.block);
+  const ops = f.s.pendingEffects.operations.slice(-2);
+  assert.ok(ops[0].session);
+  assert.equal(ops[1].session, ops[0].session);
+  f.emit('tool_result', { ...child, content: [{ type: 'text', text: 'Clicked' }] });
+  f.emit('tool_result', { ...event, content: [{ type: 'text', text: 'Script completed' }] });
+  f.tool(name, { pageId: 5, uid: '5_89' }, 'Clicked');
+  assert.notEqual(f.s.pendingEffects.operations.at(-1).session, ops[0].session);
+  assert.equal(f.s.quarantine.journal.operations.length, 3);
+});
+
+test('Ada 154: a measured Play transition at three stalls resets stagnation, not verification', async (t) => {
+  const f = uiRun(t, (s) => {
+    s.coverage = { 'T1:baseline': true };
+  });
+  await f.cmd('resume');
+  for (let i = 0; i < 3; i++) {
+    f.enter();
+    const id = f.page(7, `${i}_90`, 'Watch');
+    await f.checkpoint('working', {
+      summary: 'Still on title ' + i,
+      next: 'Observe running mode',
+      evidence: [id],
+    });
+    f.settle();
+    assert.equal(f.s.stalls, i + 1);
+  }
+  assert.match(f.enter(), /Tabs opened by this run/);
+  f.tool('mcp__chrome__take_snapshot', { pageId: 7 }, 'uid=9_90 button "Watch"');
+  f.tool('mcp__chrome__click', { pageId: 7, uid: '9_90' }, 'Clicked');
+  const result = receiptId(
+    f.tool('mcp__chrome__take_snapshot', { pageId: 7 }, 'uid=10_90 button "Pause" Wave 1 6s'),
+  );
+  await f.checkpoint('working', {
+    summary: 'Observed running Auto',
+    next: 'Check later wave',
+    evidence: [result],
+  });
+  f.settle();
+  assert.equal(f.s.phase, 'active');
+  assert.equal(f.s.stalls, 0);
+  assert.equal(f.s.workflow.tasks[0].state, 'doing');
+  assert.equal(f.s.workflow.tasks[0].browserProgress.steps[0].id, result);
+  for (const [uid, before, after] of [
+    ['11_90', 'Watch', 'Pause'],
+    ['12_90', 'Pause', 'Pause'],
+  ]) {
+    f.enter();
+    f.tool('mcp__chrome__take_snapshot', { pageId: 7 }, `uid=${uid} button "${before}" Wave 1 7s`);
+    f.tool('mcp__chrome__click', { pageId: 7, uid }, 'Clicked');
+    const id = receiptId(
+      f.tool('mcp__chrome__take_snapshot', { pageId: 7 }, `uid=13_90 button "${after}" Wave 2 13s`),
+    );
+    await f.checkpoint('working', {
+      summary: 'Checked same controls',
+      next: 'Inspect actual result',
+      evidence: [id],
+    });
+    f.settle();
+  }
+  assert.equal(f.s.stalls, 2);
+});
+
+test('visual progress is bounded by requested distinct views, presentation and measurement, not names or tab IDs', () => {
+  const t = {},
+    checks = [
+      { kind: 'screenshot', minimum: 2, prefix: 'shots/it-' },
+      { kind: 'pixels', minimum: 2 },
+    ];
+  const frame = (subject, stamp) => ({
+    subject,
+    digest: subject,
+    image: true,
+    capture: true,
+    presented: true,
+    versions: { [subject]: stamp },
+  });
+  const advance = (r) => evidence.browserProgress(t, checks, [r], 0);
+  assert.ok(!advance(frame('outside.png', 'a')));
+  assert.ok(!advance({ ...frame('shots/it-a.png', 'a'), presented: false }));
+  assert.ok(advance(frame('shots/it-a.png', 'a')));
+  assert.ok(!advance(frame('shots/it-copy.png', 'a')));
+  assert.ok(advance(frame('shots/it-b.png', 'b')));
+  assert.ok(!advance(frame('shots/it-c.png', 'c')));
+  assert.ok(!advance({ kind: 'pixels', page: 5, rows: 1 }));
+  assert.ok(advance({ kind: 'pixels', page: 5, rows: 2 }));
+  assert.ok(!advance({ kind: 'pixels', page: 6, rows: 3 }));
+  assert.equal(t.browserProgress.steps.length, 3);
+});
 
 test('Ada 141: salvage only a superseded before snapshot for working, never for verification or a fabricated ID', async (t) => {
   const f = uiRun(t);

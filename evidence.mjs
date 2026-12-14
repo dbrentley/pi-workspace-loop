@@ -624,6 +624,35 @@ function screenshot(c, r) {
     (!c.prefix || r.subject.startsWith(c.prefix))
   );
 }
+// Progress only. Never feed these markers into verifyTask or verifyAudit.
+// A repeated control, repeated result, renamed frame or new tab cannot mint
+// more progress. Limit partial credit to the requested coverage.
+export function browserProgress(task, checks, hits, revision) {
+  const old = task.browserProgress;
+  const steps = old?.revision === revision ? [...old.steps] : [];
+  const start = steps.length;
+  const shots = checks.find((c) => c.kind === 'screenshot');
+  const pixels = checks.find((c) => c.kind === 'pixels');
+  for (const r of hits) {
+    const add = (kind, key, limit, extra = {}) => {
+      const prior = steps.filter((x) => x.kind === kind);
+      if (prior.length < limit && !prior.some((x) => x.key === key || (extra.view && x.view === extra.view)))
+        steps.push({ kind, key, id: r.digest, ...extra });
+    };
+    if (shots && screenshot(shots, r)) add('image', r.versions[r.subject], shots.minimum);
+    if (pixels && r.kind === 'pixels' && r.rows >= pixels.minimum && r.page) add('pixels', 'drawn', 1);
+    if (
+      (shots || pixels || checks.some((c) => c.kind === 'browser')) &&
+      r.kind === 'browser' &&
+      r.interacted &&
+      r.uiStep?.session
+    )
+      add('interaction', r.uiStep.action, 8, { view: r.uiStep.view });
+  }
+  if (steps.length === start) return false;
+  task.browserProgress = { revision, steps };
+  return true;
+}
 function bindCriteria(criteria, hits) {
   return criteria.map((c) => {
     const supporting = hits.filter((r) => {

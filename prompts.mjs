@@ -15,7 +15,7 @@ function legacyPrompt(s) {
 }
 export function iterationPrompt(s, turn, cwd) {
   if (turn.investigating)
-    return `[pi-loop ${s.id} ${s.i}]\n${playbook('recovery')}\n${opaqueLabel(s)}\nPending files: ${JSON.stringify(s.pendingEffects.paths)}.`;
+    return `[pi-loop ${s.id} ${s.i}]\n${playbook('recovery')}\n${opaqueLabel(s)}\nPending files: ${JSON.stringify(s.pendingEffects.paths)}. End with a short plain-text finding. The checkpoint tool is unavailable during this inspection.`;
   let prompt;
   if (s.design) {
     prompt = designPrompt(s) + '\n' + playbook('design');
@@ -68,16 +68,19 @@ export function iterationPrompt(s, turn, cwd) {
         (browser
           ? ' Use absolute workspace destinations for screenshots.'
           : ' Use direct isolated Node fixtures when available.');
+    if (turn.capture)
+      prompt +=
+        '\nPrefer loop_capture alone with {"pageId":N,"scene":"build"} (choose a short label for the actual view). It selects an unused PNG path automatically. Read its returned path, not a guessed filename. Do not recreate a capture just to match a suggested filename.';
     if (browser && turn.localPages?.size) {
       const pages = [...turn.localPages]
-        .filter(([, p]) => p.file && version(p.file, cwd) === p.version)
+        .filter(([, p]) => p.task === turn.task && p.file && version(p.file, cwd) === p.version)
         .slice(-3)
         .map(([id, p]) => [id, p.file]);
       if (pages.length)
         prompt +=
           '\nTabs opened by this run [pageId,workspace file] (not proof): ' +
           JSON.stringify(pages) +
-          '. If session continuity is required, inspect the matching tab before using it. Otherwise start fresh.';
+          '. Continue the matching tab with a fresh snapshot. Do not restart for a checkpoint. Observe before and after each interaction. Use one literal call, without variables or extra arguments. For a blocked pointer target inspect focus and overlays; use Tab then Enter on a focused button where applicable. Keyboard success does not prove a required pointer interaction.';
     }
     if (!browser && process.platform === 'linux' && s.workflow?.stage === 'execute')
       prompt +=

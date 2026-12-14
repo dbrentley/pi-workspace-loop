@@ -12,7 +12,7 @@ import { hash, record } from './ledger.mjs';
 import { proofOf, readCoverage, resolveChecks, verifyLegacy } from './evidence.mjs';
 export { hash, store } from './ledger.mjs';
 export { receipt, proofOf } from './evidence.mjs';
-export const coreVersion = '3.0.4';
+export const coreVersion = '3.0.5';
 const suspect =
   /(?:-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{8,}|\bBearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|:\/\/[^\s/]+:[^\s/]+@)/i;
 class ReportError extends Error {}
@@ -154,6 +154,7 @@ export function finish(s, r, receipts, env = {}) {
     // newly satisfied obligations, changed deliverables and accepted milestones.
     const baseline = task + ':baseline';
     progress = env.verifiedTransition === true || (!seen[baseline] && !!hits.length);
+    if (!env.completing && r.state === 'more' && env.partialProgress?.(hits)) progress = true;
     if (hits.length) seen[baseline] = true;
     // Re-observing an obligation after a shell call invalidated its fast
     // cache must not buy unlimited identical working checkpoints.

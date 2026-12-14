@@ -40,7 +40,10 @@ export function policy(s, e, ctx, turn, tools) {
   const offline = turn.offline || offlineTask(s);
   if (local?.op === 'take_screenshot' && destination != null && !shotTargets(local.args, cwd).length)
     return block(
-      'Use a new absolute workspace screenshot path with explicit format and matching extension. The target or a possible format variant is unsafe or already exists. Inspect existing captures first.',
+      'The target or a possible format variant is unsafe or already exists. ' +
+        (turn.capture
+          ? 'Use loop_capture alone with pageId and a short scene label for an unused PNG path.'
+          : 'Use a new absolute workspace screenshot path with explicit format and matching extension. Inspect existing captures first.'),
     );
   const workspacePage = localBrowserAllowed(local, localPages, cwd);
   const active =
@@ -229,9 +232,10 @@ export function policy(s, e, ctx, turn, tools) {
   // Check both the transport and its exact inner operation. A single scoped
   // browser call is not a replay of an unrelated old code-mode program.
   const wrappedPage = workspacePage && name === 'codemode';
+  const grant = workspacePage && localPages.get(local.args.pageId);
   const fresh =
     workspacePage &&
-    (local.op === 'new_page' ? 'open' : localPages.get(local.args.pageId)?.version && 'fresh-page');
+    (local.op === 'new_page' ? 'open' : grant?.version && (grant.session ? grant : 'fresh-page'));
   const replay =
     replayReason(s, e, cwd, wrapper, inspection || localRead || browserRead || wrappedPage, fresh) ||
     (wrappedPage &&

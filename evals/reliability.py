@@ -37,7 +37,7 @@ export default function(pi) {
 UI_FIXTURE = '''
 import {appendFileSync,writeFileSync} from 'node:fs';
 export default function(pi) {
-  let clicked=false;
+  let clicked=false,confirmed=false;
   for (const op of ['new_page','click','take_snapshot','list_console_messages','take_screenshot','evaluate_script']) {
     pi.registerTool({name:'mcp__chrome__'+op,label:op,description:'Test only: '+op,
       parameters:{type:'object',properties:{url:{type:'string'},pageId:{type:'number'},uid:{type:'string'},filePath:{type:'string'},function:{type:'string'}}},
@@ -45,9 +45,10 @@ export default function(pi) {
       async execute(_,a) {
         appendFileSync('observed.log',op+'\\n');
         if(op==='click' && a.pageId===5 && a.uid==='1_1') clicked=true;
+        if(op==='click' && clicked && a.uid==='2_1') confirmed=true;
         if(op==='take_screenshot') writeFileSync(a.filePath,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC', 'base64'));
         const text=op==='evaluate_script'?JSON.stringify({canvasPixels:[['preview',118,72,true]]}): op==='new_page' ? '## Pages\\n5: Example ('+a.url+') [selected]' :
-          op==='list_console_messages' ? '## Console messages\\n<no console messages found>' : clicked?'Success':'uid=1_1 button Play';
+          op==='list_console_messages' ? '## Console messages\\n<no console messages found>' : confirmed?'Success confirmed':clicked?'Success uid=2_1 button "Confirm"':'uid=1_1 button "Play"';
         return {content:[{type:'text',text}], details:{}};
       }});
   }
@@ -108,15 +109,18 @@ class Model(http.server.BaseHTTPRequestHandler):
                     return ('codemode', {'code': code})
                 ids = re.findall(r'Loop receipt (\w+)', str(msgs))
                 if case == 'visual':
-                    file = server.root / 'workspace/preview.png'
+                    previous = server.root / 'workspace/preview.png'
+                    if not previous.exists():
+                        previous.write_bytes(b'keep old capture')
+                    file = next(previous.parent.glob('preview-*.png'),previous)
                     if stage == 'intake':
                         task = dict(id='T1', outcome='Visual acceptance', requirement='Review the rendered UI',
                                     acceptance='Capture a screenshot. Preview canvas pixel-checked as drawn.', dependsOn=[],offline=True)
                         steps = [(cp,dict(result='specified',summary='Specified visual checks',tasks=[task]))]
                     elif stage == 'execute':
-                        server.native &= 'loop_pixels' in offered and 'canvasPixels:rows' not in str(msgs)
+                        server.native &= 'loop_pixels' in offered and 'loop_capture' in offered and 'canvasPixels:rows' not in str(msgs)
                         steps = [chrome('new_page',url=(file.parent/'index.html').as_uri()),
-                                 chrome('take_screenshot',pageId=5,filePath=str(file)), ('read',dict(path=file.name)),
+                                 ('loop_capture',dict(pageId=5,scene='preview')), ('read',dict(path=file.name)),
                                  ('loop_pixels',dict(pageId=5)),
                                  (cp,dict(result='verified',summary='Read screenshot and one drawn preview', evidence=ids[-2:]))]
                     else:
@@ -130,7 +134,8 @@ class Model(http.server.BaseHTTPRequestHandler):
                     if i==2:
                         steps += [(cp,dict(result='working',summary='Play clicked',next='Verify console and result together',evidence=ids[-2:]))]
                     else:
-                        steps += [chrome('list_console_messages',pageId=5),(cp,dict(result='verified',summary='Observed Success and no messages',evidence=ids[-2:]))]
+                        steps = [chrome('take_snapshot',pageId=5),chrome('click',pageId=5,uid='2_1'),chrome('take_snapshot',pageId=5),
+                                 chrome('list_console_messages',pageId=5),(cp,dict(result='verified',summary='Observed Success and no messages',evidence=ids[-2:]))]
                 elif stage == 'execute':
                     if count == 5:
                         server.repaired = 'Not accepted:' in str(msgs[-1]) and not any(k == 'verified' for k, _ in history)
@@ -416,7 +421,9 @@ def run(case):
                     assert s['usage']['totalTokens'] == 1300 * sum(server.counts.values())
                     print('Failed lookup, one probe, independent audit:', server.counts, 'isolated:', isolated, flush=True)
                 elif case=='journey':
-                    assert s['phase']=='complete' and server.counts=={1:1,2:5,3:6,4:2}, (msg,server.trace)
+                    assert s['phase']=='complete' and server.counts=={1:1,2:5,3:5,4:2}, (msg,server.trace)
+                    assert (project/'observed.log').read_text().splitlines().count('new_page')==1
+                    assert s['workflow']['tasks'][0]['browserProgress']['steps'][0]['kind']=='interaction'
                     reports=[d for k,d in log if k=='report' and d.get('task')=='T1']
                     assert len(reports[0]['proof'])==1 and len(reports[1]['proof'])==2
                 elif case=='identity_gap':
@@ -428,6 +435,8 @@ def run(case):
                 elif case == 'visual':
                     assert server.native and s['phase']=='complete' and server.counts == {1:1,2:5,3:2}, (msg,server.trace)
                     assert (project/'observed.log').read_text().splitlines()==['new_page','take_screenshot','evaluate_script']
+                    assert (project/'preview.png').read_bytes()==b'keep old capture'
+                    assert len(list(project.glob('preview-*.png')))==1
                     task=s['workflow']['tasks'][0]
                     assert [c['kind'] for c in task['verifiedCriteria']]==['screenshot','pixels']
                     assert len(task['proof'])==2 and all(p['versions']['index.html'] for p in task['proof'])

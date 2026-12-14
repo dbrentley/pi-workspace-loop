@@ -2,7 +2,13 @@
 
 Give Pi a goal once. `/loop start` inspects what you supplied, works through the necessary tasks, and checks the result in a separate audit. `/loop design` stops at a reviewed specification. Both keep a per-workspace checkpoint. Pi must be running; this is not a daemon. There is **no default time or iteration cap**. Normal provider costs apply.
 
-## What's new in 3.0.4
+## What's new in 3.0.5
+
+- **Continue the browser journey.** Newly opened local tabs have session identities independent of Chrome's numeric page IDs. An older failed click on a reused tab number no longer blocks a different control. Exact replay restrictions, unresolved calls and repeated-control limits remain in force. On a working handoff, Pi gets the current task's matching tabs and instructions to inspect before continuing. Restarting Pi does not restore control over old tabs.
+- **Keep partial progress without declaring victory.** A cited change between snapshots around a successful interaction, a distinct required image actually reviewed, or a passing required pixel check can reset the stall counter. `/loop results` lists these partial receipts separately. Repeated title screens and changing clocks do not count. Verification and audit still require current evidence.
+- **Avoid filename collisions.** For new screenshots, `loop_capture` uses the workspace tab ID and a scene label. It picks a new PNG name under the recognized task prefix, runs Chrome through the usual permission checks and returns the path to read. Existing images stay untouched.
+
+## Changes in 3.0.4
 
 - **Change tactics after a failed click.** Two interaction failures on the same uniquely named control retire that click for the task and HTML version, even if Chrome assigns new tab and element IDs. A failed child action stays failed when its code-mode wrapper succeeds. Repeated UI states carry investigation pressure across handoffs.
 - **Use the image Chrome actually saved.** The controller checks possible output names before capture, including a default WebP suffix, then records the new file Chrome reports. Prefer an explicit format with a matching extension. Old files are not retroactively credited. For required canvas checks `loop_pixels` takes just the workspace tab's `pageId`, not JavaScript.
@@ -52,7 +58,7 @@ To update an existing GitHub installation instead, pause any active loop, exit P
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Restart Pi in the same workspace and run `/loop status`. For this release, check that it shows **Controller: 3.0.4; validator: 3.0.4**. A manual extension in `~/.pi/agent/extensions/pi-loop/` is a separate installation; move it out of the extensions directory before loading a package copy. Updating the code never resumes a paused run.
+Restart Pi in the same workspace and run `/loop status`. For this release, check that it shows **Controller: 3.0.5; validator: 3.0.5**. A manual extension in `~/.pi/agent/extensions/pi-loop/` is a separate installation; move it out of the extensions directory before loading a package copy. Updating the code never resumes a paused run.
 
 ```text
 /loop design Make a tower defense game worth watching when the bot plays.

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { localPath } from './execution.mjs';
@@ -12,8 +13,14 @@ export function browserCall(e) {
   let name = e.toolName,
     args = e.input || {};
   if (name === 'codemode') {
+    // A model may store the one result before returning it. Match the
+    // entire statement pair and the same identifier; still parse only JSON.
+    const assigned =
+      /^\s*const\s+([a-zA-Z_]\w*)\s*=\s*await (tools\.mcp__chrome(?:_devtools)?__\w+\(\{[\s\S]*\}\));\s*return[ \t]+\1;?\s*$/.exec(
+        args.code,
+      );
     const m = /^\s*return await tools\.(mcp__chrome(?:_devtools)?__\w+)\((\{[\s\S]*\})\);?\s*$/.exec(
-      args.code,
+      assigned ? 'return await ' + assigned[2] : args.code,
     );
     if (!m) return null;
     try {
@@ -130,6 +137,74 @@ export function newWorkspaceFile(raw, cwd) {
   } catch {
     return false;
   }
+}
+export const captureName = 'loop_capture';
+// Only generate a basename. Directory/prefix come from the current criterion,
+// never from a tool argument. The child still passes normal policy and journal.
+export function capturePath(cwd, prefix, scene) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(scene) || !/^(?:[\w-]+\/)?[\w-]*$/.test(prefix)) return;
+  const base = path.join(cwd, prefix + scene);
+  for (const suffix of ['', '-' + randomUUID().slice(0, 12)]) {
+    const filePath = base + suffix + '.png';
+    if (shotTargets({ filePath, format: 'png' }, cwd).length) return filePath;
+  }
+}
+export function captureTool(active) {
+  return {
+    name: captureName,
+    label: 'Capture workspace view',
+    description:
+      'Save a new PNG on the scoped tab using a short scene label. Returns the path for image review.',
+    defaultActive: false,
+    exposure: 'model-only',
+    executionMode: 'sequential',
+    parameters: {
+      type: 'object',
+      properties: {
+        pageId: { type: 'integer', minimum: 1 },
+        scene: { type: 'string', pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$' },
+      },
+      required: ['pageId', 'scene'],
+      additionalProperties: false,
+    },
+    async execute(id, { pageId, scene }, signal, _update, ctx) {
+      const { s, turn } = active(),
+        page = turn?.localPages.get(pageId),
+        name = page?.namespace + 'take_screenshot';
+      const reply = (text) => ({ content: [{ type: 'text', text }], details: {} });
+      if (
+        !turn?.capture ||
+        !id ||
+        turn.captureCall !== id ||
+        !page?.session ||
+        page.task !== turn.task ||
+        turn.version !== (s.goalVersion || 0) ||
+        turn.cutout ||
+        turn.proposal ||
+        signal?.aborted ||
+        !ctx.tools.some((t) => t.name === name)
+      )
+        return reply('No active scoped screenshot check on that tab.');
+      delete turn.captureCall;
+      const filePath = capturePath(ctx.cwd, turn.capture.prefix || '', scene);
+      if (!filePath)
+        return reply(
+          'No safe destination. Check the requested workspace directory and use a simple scene label.',
+        );
+      const { isError, result } = await ctx.executeTool(
+        name,
+        { pageId, filePath, format: 'png' },
+        { signal },
+      );
+      const path = turn.shot?.saved;
+      return reply(
+        !isError && path
+          ? `Saved ${path}. Read that image for review before citing it.`
+          : 'Capture not confirmed. ' +
+              (result.content.find((x) => x.type === 'text')?.text || '').slice(0, 200),
+      );
+    },
+  };
 }
 export function candidateLogs(cwd) {
   try {
