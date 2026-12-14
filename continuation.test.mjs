@@ -141,9 +141,19 @@ test('a same-session UI interaction needs console evidence from that journey, no
     );
   assert.ok(discover(task).discovery);
   assert.equal(discover(baseline).detour, 'offline');
-  const state = { kind: 'browser', page: 2, interacted: true, body: 'Tower built.' };
+  const state = {
+    kind: 'browser',
+    page: 2,
+    interacted: true,
+    body: 'Tower built.',
+    session: 'fresh',
+    modes: ['keyboard', 'pointer'],
+  };
   const idle = { ...state, page: 3, interacted: false };
-  const log = { kind: 'console', page: 2, body: 'No console messages found.' };
+  const log = { kind: 'console', page: 2, body: 'No console messages found.', session: 'fresh' };
+  for (const modes of [undefined, ['keyboard'], ['pointer']])
+    assert.throws(() => verify({ ...state, modes }, log), /keyboard and pointer/);
+  assert.throws(() => verify(state, { ...log, session: 'other' }), /console/);
   assert.doesNotThrow(() => verify(state, log));
   for (const change of [
     { page: 3 },

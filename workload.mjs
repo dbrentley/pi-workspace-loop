@@ -64,7 +64,7 @@ export function workload(s, t) {
 
 // Never join identity and state across rows, nested configuration, log lines
 // or calls. Keep the observation in memory only, and persist only digests.
-export function telemetry(body, input) {
+export function telemetry(body, input, method = '') {
   try {
     let data = JSON.parse(body);
     if (data?.content?.length === 1 && data.content[0]?.type === 'text')
@@ -78,6 +78,44 @@ export function telemetry(body, input) {
       data.isError
     )
       return;
+    // A single-character dashboard can supply a saved profile. Never join
+    // a host flag, assignment or other character with a runtime.
+    if (/^mcp__\w+__(?:mainframe_)?(?:list_characters|get_dashboard)$/.test(method)) {
+      if (!Array.isArray(data.characters)) return;
+      if (
+        data.characters.length !== 1 ||
+        data.online !== true ||
+        data.offline ||
+        data.mock ||
+        data.simulated ||
+        data.live === false ||
+        data.mode ||
+        data.environment ||
+        data.duplicate ||
+        data.disabled ||
+        data.blocked ||
+        data.stopped ||
+        Object.keys(data).some((k) =>
+          /^(?:account|owner|server|character|runtime|running|active|status|state|code_?running|(?:active_?)?script(?:_?name)?|worker|runner|instances)$/i.test(
+            k,
+          ),
+        )
+      )
+        return;
+      const row = data.characters[0];
+      if (
+        !row ||
+        typeof row.character !== 'string' ||
+        row.characters != null ||
+        row.content != null ||
+        (row.profile?.name && row.profile.name !== row.character) ||
+        row.profile?.online === false
+      )
+        return;
+      const parsed = telemetry(JSON.stringify(row), input);
+      if (parsed) return { ...parsed, listed: true };
+      return;
+    }
     const keys = ['character', 'account', 'owner', 'server'];
     if (keys.some((k) => input[k] != null && input[k] !== data[k])) return;
     const owner = hash(JSON.stringify(keys.map((k) => data[k])));
@@ -92,10 +130,12 @@ export function liveReading(r, character) {
     !r.telemetry ||
     r.page ||
     /(?:^|_)(?:bridge|mock|fixture|saved|simulation)(?:_|$)/i.test(r.kind.split('__').at(-1)) ||
-    !/^mcp__\w+__\w*(?:status|runtime|worker|runner|script|job|service|daemon|process|telemetry|character|xp)\w*$/i.test(
+    !/^mcp__\w+__\w*(?:status|runtime|worker|runner|script|job|service|daemon|process|telemetry|character|xp|dashboard)\w*$/i.test(
       r.kind,
     )
   )
+    return false;
+  if (/dashboard/i.test(r.kind.split('__').at(-1)) && !r.telemetry.listed && !r.telemetry.listRuntime)
     return false;
   const { data } = r.telemetry;
   if (
@@ -113,6 +153,11 @@ const activeValue = (v) => v === true || (typeof v === 'string' && /^(running|ac
 function stateOf(c, r) {
   if (!liveReading(r, c.character)) return;
   const { data, owner } = r.telemetry;
+  if (
+    r.telemetry.listed &&
+    (!c.character || data.online !== true || !data.runtime || typeof data.runtime !== 'object')
+  )
+    return;
   const fields = [
     'script',
     'scriptName',
@@ -152,7 +197,10 @@ function stateOf(c, r) {
       (data.instances != null && data.instances !== 1)
     )
       return;
-    const named = stateOf(c, { ...r, telemetry: { data: { ...inner, character: data.character }, owner } });
+    const named = stateOf(c, {
+      ...r,
+      telemetry: { data: { ...inner, character: data.character }, owner, listRuntime: r.telemetry.listed },
+    });
     return named?.active ? named : undefined;
   }
   const name = data[fields[0]];
@@ -221,13 +269,17 @@ export function profileReading(t, c, r, revision) {
   )
     return;
   const key = hash(JSON.stringify([revision, r.invocation, owner, data.character_id, p.server]));
-  const previous = t.profileReadings?.key === key ? t.profileReadings.samples : [];
+  const history = (t.profileHistory || []).filter((x) => x.revision === revision);
+  const channel =
+    history.find((x) => x.key === key) || (t.profileReadings?.key === key ? t.profileReadings : undefined);
+  const previous = channel?.samples || [];
   if (previous.at(-1)?.level === p.level && previous.at(-1)?.xp === p.xp) return;
   t.profileReadings = {
     key,
     revision,
     samples: [...previous.slice(-1), { level: p.level, xp: p.xp, id: r.digest }],
   };
+  t.profileHistory = [...history.filter((x) => x.key !== key), t.profileReadings].slice(-4);
 }
 export function profileLine(t, revision) {
   const readings = t?.profileReadings;

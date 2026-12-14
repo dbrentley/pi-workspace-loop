@@ -145,11 +145,11 @@ export function visualGuide(s, t, checks) {
     shot?.existing
       ? 'Read the supplied screenshots individually and cite the image receipts. Never replace the originals.'
       : shot &&
-        `Use scoped take_screenshot with explicit format:"png" and a NEW absolute .png workspace filePath for each required view${shot.prefix ? ' under ' + shot.prefix + '*' : ''}. Capture every state first, then read one image per response with read and cite the image IDs. Compare actual visuals at the requested scale. Never cite a driver, title screen or log instead. Captures to inspect (not proof): ${JSON.stringify((t.captures || []).slice(-24).map((c) => c.path))}.`,
+        `Use scoped take_screenshot with explicit format:"png" and a NEW absolute .png workspace filePath for each required view${shot.prefix ? ' under ' + shot.prefix + '*' : ''}. Capture every state first, then read one image per response with read and cite the image IDs. Compare actual visuals at the requested scale. Never cite a driver, title screen or log instead. Reuse current reviewed files, not older filenames from the transcript.`,
     checks.some((c) => c.kind === 'pixels') &&
       (probeRestricted(s, t)
         ? 'The current instruction excludes the canvas measurement. Report the unsupported pixel requirement; do not run page scripts.'
-        : `Show all requested previews together. Measure the visible canvases on the scoped tab. Cite the result. Check IDs and dimensions against every required row; nonuniform pixels alone do not prove appearance or completeness.`),
+        : `Show all requested previews together. One scoped measurement covers multiple rows. The minimum is a row count, not a number of receipts. Do not count unrelated background canvases. Check IDs and dimensions against every required row; nonuniform pixels alone do not prove appearance or completeness.`),
   ]
     .filter(Boolean)
     .join('\n');

@@ -173,7 +173,7 @@ export function receipt(name, result, input = {}, cwd = process.cwd(), meta = {}
     ...(meta.url ? { url: meta.url } : {}),
     ...(meta.page ? { page: meta.page, interacted: !!meta.interacted } : {}),
     ...(meta.filtered ? { filtered: meta.filtered } : {}),
-    ...(meta.observed ? { observed: true, telemetry: telemetry(body, input) } : {}),
+    ...(meta.observed ? { observed: true, telemetry: telemetry(body, input, name) } : {}),
   };
 }
 export function proofOf(r, note, criterion) {
@@ -191,6 +191,7 @@ export function proofOf(r, note, criterion) {
     ...(r.artifact || r.subject ? { path: r.artifact || r.subject } : {}),
     ...(r.url ? { url: r.url } : {}),
     ...(r.page ? { page: r.page } : {}),
+    ...(r.modes?.length && r.session ? { modes: r.modes, session: r.session } : {}),
     ...(r.capture ? { capture: true } : {}),
     ...(r.rows ? { rows: r.rows } : {}),
   };
@@ -466,6 +467,21 @@ function trackerPassage(r, task, cwd) {
 }
 const interactionRequired = (task) =>
   /\b(?:interact\w*|click\w*|play\w*|handoff|toggle\w*|auto run|keyboard|pointer)\b/i.test(task);
+// A keyboard activation of a focused button is not pointer evidence.
+export function mixedInput(task) {
+  return /\b(?:keyboard\s*(?:\+|and|&)\s*(?:canvas\s+)?(?:pointer|mouse)|(?:pointer|mouse)\s*(?:\+|and|&)\s*keyboard)\b/i.test(
+    task,
+  );
+}
+function modesSatisfied(task, r) {
+  if (!mixedInput(task)) return true;
+  return (
+    !!r.session &&
+    r.modes?.includes('keyboard') &&
+    (r.modes.includes('surface') ||
+      (!/\bcanvas\s+(?:pointer|mouse)\b/i.test(task) && r.modes.includes('pointer')))
+  );
+}
 function consoleClear(r, task) {
   // A filtered page, an empty array printed within a log message, or a
   // different tab cannot establish that the observed run was silent.
@@ -483,7 +499,7 @@ function increasePair(hits, seen, activation, target) {
   const readings = new Map();
   for (const r of seen) {
     if (!(['browser', 'execution'].includes(r.kind) || r.observed)) continue;
-    if (target && !liveReading(r, target === 'character')) continue;
+    if (r.telemetry?.listed || (target && !liveReading(r, target === 'character'))) continue;
     const key = r.page ? 'page:' + r.page : r.invocation;
     if (!key || (activation && (key !== activation.invocation || !witness(activation, [r], [r])))) continue;
     const values = [...r.body.matchAll(/\b(?:xp|experience points?)\b["' :=]+(\d[\d,]*)/gi)];
@@ -580,6 +596,13 @@ function requireCriterion(c, hits, all, cwd, task) {
         !matches.some((v) => v.kind === 'browser' && v.page && (!interactionRequired(task) || v.interacted))
       )
         fail('Inspect the browser result after the required interaction.');
+      if (
+        mixedInput(task) &&
+        !matches.some((v) => v.kind === 'browser' && v.interacted && modesSatisfied(task, v))
+      )
+        fail(
+          'Observe keyboard and pointer results on the same tab, with snapshots before and after each. For a canvas pointer check, click the surface or a visible named hit target, not a menu.',
+        );
       break;
     case 'console':
       if (
@@ -589,7 +612,11 @@ function requireCriterion(c, hits, all, cwd, task) {
             v.page &&
             hits.some(
               (x) =>
-                x.kind === 'browser' && x.page === v.page && (!interactionRequired(task) || x.interacted),
+                x.kind === 'browser' &&
+                x.page === v.page &&
+                (!interactionRequired(task) || x.interacted) &&
+                modesSatisfied(task, x) &&
+                (!mixedInput(task) || v.session === x.session),
             ) &&
             consoleClear(v, task),
         )
@@ -1001,6 +1028,9 @@ function migrateProofs(s, cwd) {
     );
     const weak =
       unsupportedStatus(s, t) ||
+      (mixedInput(t.acceptance) &&
+        t.verifiedCriteria?.some((c) => c.kind === 'browser') &&
+        !t.proof?.some((p) => p.kind === 'browser' && modesSatisfied(t.acceptance, p))) ||
       visualChecks(t).some((c) => !t.verifiedCriteria?.some((b) => b.kind === c.kind && b.receipts?.length));
     if (
       !weak &&

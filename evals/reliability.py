@@ -21,13 +21,13 @@ WORKER_FIXTURE = '''
 import {appendFileSync} from 'node:fs';
 export default function(pi) {
   let calls = 0;
-  for (const op of ['get_worker', 'start_worker']) {
+  for (const op of ['get_worker', 'start_worker', 'mainframe_get_dashboard']) {
     pi.registerTool({name:'mcp__fixture__'+op, label:op, description:'Test only: '+op,
       parameters:{type:'object',properties:{id:{type:'string'},character:{type:'string'}},required:['id']},
-      annotations:{readOnlyHint:op==='get_worker'},
+      annotations:{readOnlyHint:op!=='start_worker'},
       async execute(_, input) {
         appendFileSync('observed.log', op+' '+input.id+'\\n');
-        const state = input.character ? {character:input.character,online:true,code_running:true,profile:{name:input.character,level:++calls+66,xp:calls===1?100:5}} : ++calls===1 ? {online:true,codeRunning:true} : {worker:'billing',running:true,uptime:calls};
+        const state = input.character ? {online:true,characters:[{character:input.character,runtime:null,profile:{name:input.character,level:++calls+66,xp:calls===1?100:5}}]} : ++calls===1 ? {online:true,codeRunning:true} : {worker:'billing',running:true,uptime:calls};
         return {content:[{type:'text',text:JSON.stringify(state)}], details:{}};
       }});
   }
@@ -122,7 +122,7 @@ class Model(http.server.BaseHTTPRequestHandler):
                         steps = [chrome('new_page',url=(file.parent/'index.html').as_uri()),
                                  ('loop_capture',dict(pageId=5,scene='preview')), ('read',dict(path=file.name)),
                                  ('loop_pixels',dict(pageId=5)),
-                                 (cp,dict(result='verified',summary='Read screenshot and one drawn preview', evidence=ids[-2:]))]
+                                 (cp,dict(result='complete',summary='Read screenshot and one drawn preview'))]
                     else:
                         steps = [('read',dict(path=file.name)),(cp,dict(result='complete',summary='Inspected the current screenshot',evidence=ids[-1:]))]
                 elif stage == 'intake':
@@ -152,7 +152,7 @@ class Model(http.server.BaseHTTPRequestHandler):
                     steps=[(cp,dict(result='specified',summary='Inspect live runner',tasks=[task]))]
                 else:
                     ids=re.findall(r'Loop receipt (\w+)',str(msgs))
-                    steps=[('mcp__fixture__get_worker',dict(id='current',character='Ari')),
+                    steps=[('codemode',{'code':'return await tools.mcp__fixture__mainframe_get_dashboard({"id":"current","character":"Ari"});'}),
                            (cp,dict(result='working' if i==2 else 'blocked',summary='Status lacks identity',next='Identify the active script to avoid a duplicate.',need='uncertain-effect',evidence=ids[-1:]))]
             elif case == 'worker':
                 ids = re.findall(r'Loop receipt (\w+)', str(msgs))
@@ -431,7 +431,8 @@ def run(case):
                     assert not any(k in ('intent','verified') for k,_ in log)
                     task=s['workflow']['tasks'][0]
                     assert len(task['blockedObservations'])==1 and [r['level'] for r in task['profileReadings']['samples']]==[67,68]
-                    assert (project/'observed.log').read_text().splitlines()==['get_worker current']*2
+                    assert (project/'observed.log').read_text().splitlines()==['mainframe_get_dashboard current']*2
+                    assert task['identityGap']['methods']==['mcp__fixture__mainframe_get_dashboard']
                 elif case == 'visual':
                     assert server.native and s['phase']=='complete' and server.counts == {1:1,2:5,3:2}, (msg,server.trace)
                     assert (project/'observed.log').read_text().splitlines()==['new_page','take_screenshot','evaluate_script']

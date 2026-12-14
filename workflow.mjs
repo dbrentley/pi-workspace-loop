@@ -393,8 +393,10 @@ function workOrder(s, t, cwd) {
       'An earlier control did not respond. A new tab is not a new tactic. Inspect overlays, choose another visible equivalent or use keyboard focus with Tab and Enter, then verify the resulting state. Respect pending effects.',
     t.browserProgress?.revision === (s.goalVersion || 0) &&
       'Browser milestones (history only; not current proof): ' +
-        t.browserProgress.steps.map((x) => x.kind + ' ' + x.id).join(', ') +
+        t.browserProgress.steps.map((x) => x.kind).join(', ') +
         '. Continue the next unmet step. Do not replay earlier steps solely to report progress.',
+    /\bkeyboard\s*(?:\+|and|&)\s*(?:canvas\s+)?(?:pointer|mouse)\b/i.test(t.acceptance) &&
+      'Demonstrate both input modes on the same scoped tab. Take a snapshot before and after each. Keyboard activation is not a pointer test; clicking a menu is not a canvas test. If a real surface control cannot be clicked, inspect and correct the layout or hit testing rather than reporting success.',
     visualGuide(s, t, checks),
     browser &&
       !s.reportRepair &&
@@ -856,15 +858,17 @@ export function finishWorkflow(s, r, seen, env) {
     });
     if (t.state === 'blocked') {
       const activation = checks.find((c) => c.kind === 'running');
+      const gap = identityGap(s, t, activation, seen);
+      if (gap) t.identityGap = gap;
       if (
         activation?.preflight &&
         r.blocker?.kind === 'uncertain-effect' &&
-        t.identityGap?.revision === (s.goalVersion || 0) &&
+        gap &&
         /duplicate|identity|running (?:script|worker|job|service)|active (?:script|worker|runner)/i.test(
           r.next,
         )
       ) {
-        t.blocker = `Active workload identity missing: need a read-only view identifying the running ${activation.subject} ${activation.type}. A host status or saved profile cannot rule out a duplicate.`;
+        t.blocker = `Active workload identity missing: need a read-only view identifying the running ${activation.subject} ${activation.type}. A host status or saved profile cannot rule out a duplicate. Resume when a named runtime is visible.`;
         t.blockedObservations = seen
           .filter((r) => r.observed)
           .map((r) => r.digest)

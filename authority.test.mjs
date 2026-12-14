@@ -451,6 +451,41 @@ test('Ada 141: explicit resume resets both exhausted methods without releasing a
   );
 });
 
+test('Shelly 667: dashboard and list profile observations cannot impersonate a live runtime', (t) => {
+  const { s, current, cwd, verify } = board(t);
+  current.state = 'blocked';
+  current.proof = [];
+  delete current.verifiedCriteria;
+  const c = workload(s, current);
+  const row = {
+    character: 'Aria',
+    character_id: 123,
+    profile: { name: 'Aria', level: 68, xp: 67452410, online: true },
+    runtime: null,
+  };
+  const report = (rows, op = 'mainframe_get_dashboard', extra = {}) =>
+    observation({ success: true, online: true, characters: rows, ...extra }, {}, 'mcp__game__' + op);
+  for (const xp of [67452410, 157549593])
+    for (const op of ['mainframe_get_dashboard', 'mainframe_list_characters']) {
+      row.profile.xp = xp;
+      const r = report([row], op);
+      profileReading(current, c, r, 2);
+      assert.throws(() => verify(r), /running/);
+    }
+  assert.match(resultsText(s, cwd), /67452410 XP.*157549593 XP.*Not live XP/);
+  const named = { ...row, online: true, runtime: { script: 'basic-leveling.js', running: true } };
+  assert.doesNotThrow(() => verify(report([named])));
+  for (const r of [
+    report([row, named]),
+    report([{ ...row, runtime: named.runtime }]),
+    report([named], undefined, { offline: true }),
+    report([{ ...named, runtime: { script: 'basic-leveling.js', running: false } }]),
+    report([{ ...named, character: 'Someone else' }]),
+    report([{ ...named, profile: { ...row.profile, online: false } }]),
+  ])
+    assert.throws(() => verify(r), /running/);
+});
+
 test('activation checks apply to named workers generally, not a question, a simulation or a prohibition', (t) => {
   const { s, cwd, current } = board(t);
   const applies = (outcome) =>

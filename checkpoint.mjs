@@ -2,6 +2,7 @@
 // Schema lives here rather than in every work prompt. Unavailable outside a run.
 import { clean } from './core.mjs';
 import { current } from './evidence.mjs';
+import { assembleVisual } from './visual-bank.mjs';
 import { settleTurn } from './settlement.mjs';
 
 export const checkpointName = 'loop_checkpoint';
@@ -155,6 +156,21 @@ function proposal(s, turn, p, cwd) {
 // Preview on a private snapshot so an invalid call can be corrected in the
 // same work session. The live gate runs again *after* Pi drains the batch.
 function propose(s, turn, p, ctx) {
+  // Execute has exactly one active task. Never map in reverse or skip audit.
+  if (
+    p.result === 'complete' &&
+    s.workflow.stage === 'execute' &&
+    turn.task &&
+    s.workflow.active === turn.task &&
+    !p.tasks &&
+    !p.reopen &&
+    !p.waitFor &&
+    !p.need &&
+    !p.next
+  )
+    p = { ...p, result: 'verified' };
+  const assembled = assembleVisual(s, turn, p, ctx.cwd);
+  if (assembled) p = { ...p, evidence: assembled };
   const report = proposal(s, turn, p, ctx.cwd);
   const copy = structuredClone(s);
   copy.events = [];
@@ -197,6 +213,9 @@ export function checkpointTool(active) {
           turn.proposal.checks.length < (p.evidence?.length || 0) + (p.citations?.length || 0);
         return reply(
           'Checkpoint submitted. Acceptance is determined after the turn settles.' +
+            (p.result === 'complete' && turn.proposal.taskResult === 'verified'
+              ? ' Submitted for task verification only; final audit is separate.'
+              : '') +
             (trimmed
               ? ' Superseded before-interaction snapshot omitted; only current evidence retained.'
               : ''),
@@ -204,9 +223,13 @@ export function checkpointTool(active) {
         );
       } catch (e) {
         turn.corrections = (turn.corrections || 0) + 1;
-        turn.correction = e.message;
+        turn.correction =
+          e.message +
+          (turn.visual && /stale evidence|distinct current images|pixels/i.test(e.message)
+            ? ' For a finished visual task omit evidence and citations; current visual receipts will be assembled. Do not copy IDs from previous reports.'
+            : '');
         return reply(
-          'Not accepted: ' + e.message + ' Correct the checkpoint without repeating finished work.',
+          'Not accepted: ' + turn.correction + ' Correct the checkpoint without repeating finished work.',
           !!turn.cutout || turn.corrections >= 3,
         );
       }

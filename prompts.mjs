@@ -5,6 +5,7 @@ import { flowPrompt } from './workflow.mjs';
 import { webMode, webPrompt } from './web.mjs';
 import { candidateLogs } from './local-checks.mjs';
 import { canvasProbe, probeRestricted } from './visual.mjs';
+import { visualAdvice } from './visual-bank.mjs';
 import { offlineTask } from './scope.mjs';
 import { playbook } from './playbooks.mjs';
 import { workspaceOnly } from './boundary.mjs';
@@ -68,6 +69,7 @@ export function iterationPrompt(s, turn, cwd) {
         (browser
           ? ' Use absolute workspace destinations for screenshots.'
           : ' Use direct isolated Node fixtures when available.');
+    if (turn.visual) prompt += '\n' + visualAdvice(s, turn, cwd);
     if (turn.capture)
       prompt +=
         '\nPrefer loop_capture alone with {"pageId":N,"scene":"build"} (choose a short label for the actual view). It selects an unused PNG path automatically. Read its returned path, not a guessed filename. Do not recreate a capture just to match a suggested filename.';

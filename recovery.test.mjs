@@ -881,109 +881,165 @@ for (const iteration of [66, 85])
     assert.match(f.enter(), /CURRENT TASK T1/);
   });
 
-test('Ada 101: current scoped captures, read images and bounded canvas pixels, then fresh visual audit', async (t) => {
-  let url, dir;
-  const f = run(
-    t,
-    (s, cwd) => {
-      s.goal = 'Visual acceptance. Do not change files outside this workspace.';
-      Object.assign(s.workflow.tasks[0], {
-        outcome: 'Play-size visual acceptance screenshots',
-        requirement: 'Offline visual acceptance',
-        acceptance:
-          'New shots/ images (it7-*) reviewed at 1:1 covering build screen, busy wave, Siege Walker before AND after planting with legible boss bar, and Feedback Moth; every field-guide row’s preview canvas pixel-checked as drawn (all ~19 rows); any defect found is fixed and re-shot',
-        offline: true,
-      });
-      url = pathToFileURL(path.join(cwd, 'index.html')).href;
-      dir = path.join(cwd, 'shots');
-      mkdirSync(dir);
-    },
-    true,
-  );
-  f.write('index.html', 'original UI');
-  await f.cmd('resume');
-  const prompt = f.enter();
-  assert.match(prompt, /take_screenshot/);
-  assert.ok(prompt.includes(JSON.stringify(canvasProbe)));
-  assert.match(prompt, /"minimum":5/);
-  assert.ok(!f.call('tool_search', { query: 'chrome' }).gate?.block);
-  const probe = { pageId: 4, function: canvasProbe };
-  const op = 'mcp__chrome__evaluate_script';
-  assert.ok(f.call(op, probe).gate.block);
-  f.tool('mcp__chrome__new_page', { url }, `4: UI (${url}) [selected]`);
-  for (const params of [
-    { ...probe, function: canvasProbe + ';fetch(1)' },
-    { ...probe, args: [] },
-    { ...probe, sourcePath: 'custom.js' },
-  ])
-    assert.ok(f.call(op, params).gate.block);
-  const image = (p) => {
-    const { gate, event } = f.call('read', { path: p });
-    assert.ok(!gate?.block);
-    const result = f.emit('tool_result', {
-      ...event,
-      isError: false,
-      content: [{ type: 'image', data: 'YWJj'.repeat(70000), mimeType: 'image/png' }],
-    });
-    const messages = [
-      {
-        role: 'assistant',
-        content: [{ type: 'toolCall', name: 'read', id: event.toolCallId, arguments: event.input }],
+for (const banked of [false, true, 'restart', 'drift'])
+  test(`Ada 101: current scoped captures, read images and bounded canvas pixels, then fresh visual audit (handoff=${banked})`, async (t) => {
+    let url, dir;
+    const f = run(
+      t,
+      (s, cwd) => {
+        s.goal = 'Visual acceptance. Do not change files outside this workspace.';
+        Object.assign(s.workflow.tasks[0], {
+          outcome: 'Play-size visual acceptance screenshots',
+          requirement: 'Offline visual acceptance',
+          acceptance:
+            'New shots/ images (it7-*) reviewed at 1:1 covering build screen, busy wave, Siege Walker before AND after planting with legible boss bar, and Feedback Moth; every field-guide row’s preview canvas pixel-checked as drawn (all ~19 rows); any defect found is fixed and re-shot',
+          offline: true,
+        });
+        url = pathToFileURL(path.join(cwd, 'index.html')).href;
+        dir = path.join(cwd, 'shots');
+        mkdirSync(dir);
       },
-      { role: 'toolResult', toolName: 'read', toolCallId: event.toolCallId, content: result.content },
-    ];
-    const projected = f.emit('context', { messages })?.messages || messages;
-    assert.ok(
-      projected.some((m) =>
-        m.content?.some?.((part) => part.type === 'image' && part.data.length === 280000),
+      true,
+    );
+    f.write('index.html', 'original UI');
+    await f.cmd('resume');
+    const prompt = f.enter();
+    assert.match(prompt, /take_screenshot/);
+    assert.ok(prompt.includes(JSON.stringify(canvasProbe)));
+    assert.match(prompt, /"minimum":5/);
+    assert.ok(!f.call('tool_search', { query: 'chrome' }).gate?.block);
+    const probe = { pageId: 4, function: canvasProbe };
+    const op = 'mcp__chrome__evaluate_script';
+    assert.ok(f.call(op, probe).gate.block);
+    f.tool('mcp__chrome__new_page', { url }, `4: UI (${url}) [selected]`);
+    for (const params of [
+      { ...probe, function: canvasProbe + ';fetch(1)' },
+      { ...probe, args: [] },
+      { ...probe, sourcePath: 'custom.js' },
+    ])
+      assert.ok(f.call(op, params).gate.block);
+    const image = (p) => {
+      const { gate, event } = f.call('read', { path: p });
+      assert.ok(!gate?.block);
+      const result = f.emit('tool_result', {
+        ...event,
+        isError: false,
+        content: [{ type: 'image', data: 'YWJj'.repeat(70000), mimeType: 'image/png' }],
+      });
+      const messages = [
+        {
+          role: 'assistant',
+          content: [{ type: 'toolCall', name: 'read', id: event.toolCallId, arguments: event.input }],
+        },
+        { role: 'toolResult', toolName: 'read', toolCallId: event.toolCallId, content: result.content },
+      ];
+      const projected = f.emit('context', { messages })?.messages || messages;
+      assert.ok(
+        projected.some((m) =>
+          m.content?.some?.((part) => part.type === 'image' && part.data.length === 280000),
+        ),
+      );
+      return receiptId(result);
+    };
+    const ids = [];
+    for (let i = 0; i < 5; i++) {
+      const file = `it7-test${i}.png`;
+      const { gate, event } = f.call('mcp__chrome__take_screenshot', {
+        pageId: 4,
+        filePath: path.join(dir, file),
+      });
+      assert.ok(!gate?.block, gate?.reason);
+      const actual = i === 1 ? file.replace('.png', '.webp') : file;
+      f.write('shots/' + actual, 'image ' + i);
+      f.emit('tool_result', {
+        ...event,
+        content: [
+          { type: 'text', text: `Took a screenshot.\nSaved screenshot to ${path.join(dir, actual)}.` },
+        ],
+      });
+      ids.push(image('shots/' + actual));
+    }
+    const rows = Array.from({ length: 19 }, (_, i) => ['preview-' + i, 118, 72, true]);
+    const result = receiptId(
+      f.tool(
+        op,
+        probe,
+        'Script ran on page and returned:\n```json\n' + JSON.stringify({ canvasPixels: rows }) + '\n```',
       ),
     );
-    return receiptId(result);
-  };
-  const ids = [];
-  for (let i = 0; i < 5; i++) {
-    const file = `it7-test${i}.png`;
-    const { gate, event } = f.call('mcp__chrome__take_screenshot', {
-      pageId: 4,
-      filePath: path.join(dir, file),
-    });
-    assert.ok(!gate?.block, gate?.reason);
-    const actual = i === 1 ? file.replace('.png', '.webp') : file;
-    f.write('shots/' + actual, 'image ' + i);
-    f.emit('tool_result', {
-      ...event,
-      content: [{ type: 'text', text: `Took a screenshot.\nSaved screenshot to ${path.join(dir, actual)}.` }],
-    });
-    ids.push(image('shots/' + actual));
-  }
-  const rows = Array.from({ length: 19 }, (_, i) => ['preview-' + i, 118, 72, true]);
-  const result = receiptId(
-    f.tool(
-      op,
-      probe,
-      'Script ran on page and returned:\n```json\n' + JSON.stringify({ canvasPixels: rows }) + '\n```',
-    ),
-  );
-  assert.match(
-    (await f.checkpoint('verified', { evidence: [ids[0], result] })).content[0].text,
-    /distinct current images/,
-  );
-  assert.match((await f.checkpoint('verified', { evidence: ids })).content[0].text, /pixels/);
-  assert.match((await f.checkpoint('verified', { evidence: [...ids, result] })).content[0].text, /submitted/);
-  f.settle();
-  assert.equal(f.s.workflow.stage, 'audit');
-  assert.equal(f.s.workflow.tasks[0].proof.find((p) => p.kind === 'pixels').rows, 19);
-  assert.match(f.enter(), /review all cited screenshot/);
-  const file = receiptId(f.tool('read', { path: 'index.html' }, 'original UI'));
-  assert.match((await f.checkpoint('complete', { evidence: [file] })).content[0].text, /current screenshot/);
-  const current = ids.map((_, i) => image(`shots/it7-test${i}.${i === 1 ? 'webp' : 'png'}`));
-  assert.match(
-    (await f.checkpoint('complete', { evidence: [file, ...current] })).content[0].text,
-    /submitted/,
-  );
-  f.settle();
-  assert.equal(f.s.phase, 'complete');
-});
+    if (banked) {
+      assert.match(
+        (
+          await f.checkpoint('working', {
+            summary: 'Viewed frames',
+            next: 'Compare previews',
+            evidence: [result],
+          })
+        ).content[0].text,
+        /submitted/,
+      );
+      f.settle();
+      assert.equal(f.s.workflow.tasks[0].captures.filter((c) => c.review).length, 5);
+      if (banked === 'restart') {
+        await f.cmd('pause');
+        f.emit('session_shutdown');
+        f.launch();
+        await f.cmd('resume');
+      }
+      assert.match(f.enter(), /ONE loop_pixels result/);
+      if (banked === 'restart') {
+        assert.match((await f.checkpoint('verified')).content[0].text, /No current passing measurement/);
+        f.tool('mcp__chrome__new_page', { url }, `4: UI (${url}) [selected]`);
+        f.tool(op, probe, JSON.stringify({ canvasPixels: rows }));
+      }
+      if (banked === 'drift') {
+        f.write('shots/it7-test0.png', 'different');
+        f.tool(op, probe, JSON.stringify({ canvasPixels: rows }));
+        assert.match((await f.checkpoint('verified')).content[0].text, /missing current views/);
+        f.tool('mcp__chrome__press_key', { pageId: 4, key: 'g' }, 'Pressed g');
+        assert.match((await f.checkpoint('verified')).content[0].text, /No current passing measurement/);
+        f.settle();
+        assert.ok(!f.s.reportRepair);
+        assert.equal(f.s.stalls, 0);
+        assert.match(f.enter(), /ONE loop_pixels result/);
+        return;
+      }
+      assert.match(
+        (await f.checkpoint('verified', { evidence: ['made-up'] })).content[0].text,
+        /Missing or stale/,
+      );
+      assert.match(
+        (await f.checkpoint('complete', { summary: 'All views inspected, previews drawn' })).content[0].text,
+        /task verification only/,
+      );
+    } else {
+      assert.match(
+        (await f.checkpoint('verified', { evidence: [ids[0], result] })).content[0].text,
+        /distinct current images/,
+      );
+      assert.match((await f.checkpoint('verified', { evidence: ids })).content[0].text, /pixels/);
+      assert.match(
+        (await f.checkpoint('verified', { evidence: [...ids, result] })).content[0].text,
+        /submitted/,
+      );
+    }
+    f.settle();
+    assert.equal(f.s.workflow.stage, 'audit');
+    assert.equal(f.s.workflow.tasks[0].proof.find((p) => p.kind === 'pixels').rows, 19);
+    assert.match(f.enter(), /review all cited screenshot/);
+    const file = receiptId(f.tool('read', { path: 'index.html' }, 'original UI'));
+    assert.match(
+      (await f.checkpoint('complete', { evidence: [file] })).content[0].text,
+      /current screenshot/,
+    );
+    const current = ids.map((_, i) => image(`shots/it7-test${i}.${i === 1 ? 'webp' : 'png'}`));
+    assert.match(
+      (await f.checkpoint('complete', { evidence: [file, ...current] })).content[0].text,
+      /submitted/,
+    );
+    f.settle();
+    assert.equal(f.s.phase, 'complete');
+  });
 
 test('UI pressure crosses handoffs but a new measured interaction earns a fresh route', () => {
   const task = { id: 'T1' },
@@ -1044,6 +1100,26 @@ function uiRun(t, configure) {
     },
   });
 }
+
+test('Ada 170: keyboard and menu interaction cannot close a canvas pointer obligation', async (t) => {
+  const f = uiRun(t, (s) => {
+    s.workflow.tasks[0].acceptance = 'In the browser use keyboard+canvas pointer.';
+  });
+  await f.cmd('resume');
+  f.enter();
+  f.page(7, '1_1', 'Play');
+  const act = (op, args, uid, label) => {
+    f.tool('mcp__chrome__' + op, { pageId: 7, ...args }, 'OK');
+    return receiptId(f.tool('mcp__chrome__take_snapshot', { pageId: 7 }, `uid=${uid} button "${label}"`));
+  };
+  act('click', { uid: '1_1' }, '2_1', 'Select');
+  const id = act('press_key', { key: '1' }, '3_1', 'Build pad 2');
+  assert.match((await f.checkpoint('verified', { evidence: [id] })).content[0].text, /keyboard and pointer/);
+  const built = act('click', { uid: '3_1' }, '4_1', 'Tower built');
+  assert.match((await f.checkpoint('verified', { evidence: [built] })).content[0].text, /submitted/);
+  f.settle();
+  assert.deepEqual(f.s.workflow.tasks[0].proof[0].modes, ['pointer', 'keyboard', 'surface']);
+});
 
 test('Ada 144/148: a reused page number is not the identity of a failed click', async (t) => {
   const name = 'mcp__chrome__click';
@@ -1781,6 +1857,40 @@ test('native: amendments and pause win even after a successful preview', async (
   assert.equal(f.s.phase, 'paused');
   assert.ok(!f.history().some((e) => e.kind === 'verified'));
 });
+test('an imposed repair report cannot consume the fourth work stall', async (t) => {
+  const f = run(t, null, true);
+  await f.cmd('resume');
+  for (let i = 0; i <= 3; i++) {
+    f.enter();
+    const r = f.tool('read', { path: 'app.txt' }, 'July');
+    await f.checkpoint('working', { evidence: [receiptId(r)], next: 'Inspect July' });
+    f.settle();
+    assert.equal(f.s.stalls, i);
+  }
+  f.enter();
+  let stopped = false;
+  for (let n = 0; n < 6; n++) {
+    const { gate, event } = f.call('read', { path: 'app.txt' });
+    if (gate?.terminate) {
+      stopped = true;
+      break;
+    }
+    f.emit('tool_result', { ...event, content: [{ type: 'text', text: 'July' }] });
+  }
+  assert.ok(stopped);
+  f.settle();
+  assert.match(f.enter(), /REPORT REPAIR ONLY/);
+  await f.checkpoint('working', { next: 'Inspect July' });
+  f.settle();
+  assert.equal(f.s.stalls, 3);
+  assert.equal(f.s.phase, 'active');
+  assert.ok(!f.s.reportRepair);
+  f.enter();
+  await f.checkpoint('working', { next: 'Inspect July' });
+  f.settle();
+  assert.equal(f.s.phase, 'paused');
+});
+
 test('native: a read loop yields the receipt for reporting, not another full investigation', async (t) => {
   const f = run(t, null, true);
   await f.cmd('resume');

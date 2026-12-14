@@ -82,6 +82,48 @@ function compactReads(group, later, remember) {
     return shorter.length + 200 < body.length ? { ...m, content: [{ type: 'text', text: shorter }] } : m;
   });
 }
+// Snapshot UIDs rotate on every inspection. Keep the latest controls and
+// every changed line; don't pay repeatedly for the same accessibility tree.
+// Index only a full, retained direct result within this user segment.
+function compactSnapshots(group, pages, remember) {
+  if (group.length !== 2 || !Array.isArray(group[0].content)) return group;
+  const [assistant, m] = group;
+  if (
+    !/^mcp__chrome(?:_devtools)?__take_snapshot$/.test(m.toolName) ||
+    m.isError ||
+    !Array.isArray(m.content) ||
+    m.content.some((x) => x.type !== 'text')
+  )
+    return group;
+  const call = assistant.content.find(
+    (c) => c.type === 'toolCall' && c.id === m.toolCallId && c.name === m.toolName,
+  );
+  if (!Number.isSafeInteger(call?.arguments?.pageId)) return group;
+  const body = m.content.map((c) => c.text).join('\n');
+  if (body.length < 800) return group;
+  const key = m.toolName + ':' + call.arguments.pageId;
+  const lines = body.split('\n');
+  const normalize = (line) => line.replace(/^(\s*uid=)\d+_\d+\s+/, '$1 ');
+  const known = pages.get(key);
+  if (!known) {
+    remember.push(() => pages.set(key, lines.map(normalize)));
+    return group;
+  }
+  const out = [];
+  let count = 0;
+  for (let i = 0; i <= lines.length; i++) {
+    const line = lines[i];
+    if (line && /^\s*uid=\d+_\d+\s+/.test(line) && normalize(line) === known[i]) {
+      count++;
+      continue;
+    }
+    if (count) out.push(`[${count} unchanged snapshot lines; use later UIDs.]`);
+    count = 0;
+    if (line !== undefined) out.push(line);
+  }
+  const text = out.join('\n');
+  return text.length + 200 < body.length ? [assistant, { ...m, content: [{ type: 'text', text }] }] : group;
+}
 function bounded(messages, budget) {
   // Keep or drop a complete assistant/tool batch. Never leave an orphan result.
   const groups = [];
@@ -98,13 +140,17 @@ function bounded(messages, budget) {
   let imageSent = false;
   let left = budget - groups.filter(pinned).reduce((n, g) => n + size(g), 0);
   const keep = [],
-    later = new Map();
+    later = new Map(),
+    snapshots = new Map();
   for (let i = groups.length - 1; i >= 0; i--) {
     let group = groups[i];
-    if (pinned(group)) later.clear();
-    else {
+    if (pinned(group)) {
+      later.clear();
+      snapshots.clear();
+    } else {
       const remember = [];
       group = compactReads(group, later, remember);
+      group = compactSnapshots(group, snapshots, remember);
       let image;
       if (group.length > 1)
         group = group.map((m) => {

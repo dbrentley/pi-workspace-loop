@@ -7,9 +7,12 @@ export const changeTarget =
 
 function labels(body, grant) {
   const found = new Map();
+  grant.surfaces = new Set();
   for (const m of body.matchAll(/\buid=(\d+_\d+)\s+([a-zA-Z]+)\s+"((?:[^"\\\r\n]|\\.){1,160})"/g)) {
     const key = hash(JSON.stringify([grant.file, grant.version, m[2], m[3].trim()]));
     found.set(m[1], key);
+    if (/^(?:canvas)$/i.test(m[2]) || /\b(?:canvas|pad|cell|tile|grid|board|drawing area)\b/i.test(m[3]))
+      grant.surfaces.add(m[1]);
     if (found.size >= 2048) break;
   }
   // Repeated accessible names are ambiguous (e.g. a list of Edit buttons).
@@ -63,7 +66,12 @@ export function actionOnPage(grant, call, task, failed) {
   const key = call.op === 'click' ? grant.labels?.get(call.args.uid) : call.args.key;
   delete grant.pendingStep;
   if (!failed && key && grant.view && grant.task === task)
-    grant.pendingStep = { before: grant.view, action: hash(JSON.stringify([call.op, key])), task };
+    grant.pendingStep = {
+      before: grant.view,
+      action: hash(JSON.stringify([call.op, key])),
+      task,
+      mode: call.op === 'press_key' ? 'keyboard' : grant.surfaces?.has(call.args.uid) ? 'surface' : 'pointer',
+    };
   delete grant.view;
 }
 export function observeUI(s, t, turn, r, call, grant) {
@@ -89,8 +97,11 @@ export function observeUI(s, t, turn, r, call, grant) {
       r.interacted
     ) {
       r.uiStep = { action: step.action, view, session: grant.session };
+      (grant.modes ??= new Set()).add(step.mode);
     }
   }
+  if (r.kind === 'browser' && grant.task === t.id && grant.modes?.size && r.interacted)
+    r.modes = [...grant.modes];
   if (!['pixels', 'browser'].includes(r.kind)) return;
   const body = r.body
     .replace(/^Script completed\s+Wall time [\d.]+ seconds\s+Output:\s*/, '')

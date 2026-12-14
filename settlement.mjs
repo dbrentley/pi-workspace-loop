@@ -1,4 +1,5 @@
 import { finish, halt } from './core.mjs';
+import { record } from './ledger.mjs';
 import { finishWorkflow, redirectDetour, deferExhausted } from './workflow.mjs';
 import { finishDesign } from './design.mjs';
 import { webMode, webReport } from './web.mjs';
@@ -80,12 +81,28 @@ export function settleTurn(s, turn, ctx) {
       s,
       active,
       turn.cutout,
-      seen.some((r) => reusable(r, cwd)),
+      !turn.visual && seen.some((r) => reusable(r, cwd)),
       turn.watch && ['investigation', 'reads'].includes(turn.cutout) ? focusText(turn) : '',
     );
     return;
   }
-  const env = { last, cwd, missing: turn.missing, webOnly: webMode(s), native: !!turn.proposal };
+  // A report-only turn cannot run Chrome. A visual evidence gap needs
+  // the normal scoped tools, not a forced re-read of an unrelated file.
+  if (active && turn.visual && !r && turn.correction && !active.visualRepair) {
+    active.visualRepair = true;
+    s.reportRepair = false;
+    s.next = turn.correction;
+    record(s, 'visual-repair', { task: active.id });
+    return;
+  }
+  const env = {
+    last,
+    cwd,
+    missing: turn.missing,
+    webOnly: webMode(s),
+    native: !!turn.proposal,
+    repairOnly: !!s.reportRepair && !!r && r.taskResult === 'working',
+  };
   if (s.workflow) finishWorkflow(s, r, seen, env);
   else if (s.design) finishDesign(s, last, seen, cwd);
   else finish(s, r, seen, env);
@@ -100,9 +117,11 @@ export function settleTurn(s, turn, ctx) {
   if (before !== s.actions && s.stalls === 0) {
     delete s.recoveryFailures;
     delete s.lastFailedTask;
+    if (active) delete active.visualRepair;
   }
   s.reportRepair = !!(
     invalid &&
+    !turn.visual &&
     !s.reportRepair &&
     !s.design &&
     !webMode(s) &&

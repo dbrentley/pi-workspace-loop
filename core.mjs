@@ -12,7 +12,7 @@ import { hash, record } from './ledger.mjs';
 import { proofOf, readCoverage, resolveChecks, verifyLegacy } from './evidence.mjs';
 export { hash, store } from './ledger.mjs';
 export { receipt, proofOf } from './evidence.mjs';
-export const coreVersion = '3.0.5';
+export const coreVersion = '3.0.6';
 const suspect =
   /(?:-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{8,}|\bBearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|:\/\/[^\s/]+:[^\s/]+@)/i;
 class ReportError extends Error {}
@@ -224,7 +224,9 @@ export function finish(s, r, receipts, env = {}) {
     s.next =
       'Repair the report; do not redo finished work. ' + (error.message || 'invalid checkpoint report');
   }
-  s.stalls = progress ? 0 : s.stalls + 1;
+  // A controller-imposed inspection cannot advance the original work.
+  // Only the single repair dispatch is exempt, never the next work attempt.
+  s.stalls = progress ? 0 : s.stalls + (env.repairOnly ? 0 : 1);
   if (s.stalls >= 4) halt(s, 'paused', 'Four attempts without verified progress. ' + s.next);
   else if (s.stalls >= 2)
     s.next =
@@ -266,6 +268,12 @@ export function pauseNotice(s) {
     return card(
       brief(reason.slice('No runnable tasks: '.length)),
       'No permission change is needed. Inspect /loop history, then retry with: ' + resume,
+    );
+  if (reason.includes('Active workload identity missing:'))
+    return card(
+      'Cannot rule out a duplicate.',
+      brief(reason.slice(reason.indexOf('Active workload identity missing:'))),
+      'See /loop results for observations. When a read-only identity check is available, run: ' + resume,
     );
   if (/^No runnable tasks:/.test(reason))
     return card(
@@ -320,12 +328,6 @@ export function pauseNotice(s) {
       'The run reached its limit.',
       'If you want it to continue without limits, run: /loop resume --until-done',
       'Otherwise leave it paused.',
-    );
-  if (reason.includes('Active workload identity missing:'))
-    return card(
-      'Cannot rule out a duplicate.',
-      brief(reason.slice(reason.indexOf('Active workload identity missing:'))),
-      'When a read-only identity check is available, run: ' + resume,
     );
   if (/^(Four attempts|Workflow needs attention|Design verification stalled)/.test(reason))
     return card(

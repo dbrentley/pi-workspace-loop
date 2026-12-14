@@ -157,6 +157,36 @@ test('native IDs select even short measurements; explicit citations, task/revisi
   assert.equal(retained(s, cache, cwd).length, 0);
   assert.throws(() => resolveChecks(checks, [r], cwd, true));
 });
+test('Ada 172: older repeated controls collapse without losing changed HUD values, receipts or latest UIDs', () => {
+  const s = start('Review controls');
+  const tag = `[pi-loop ${s.id} 1]`;
+  const name = 'mcp__chrome__take_snapshot';
+  const batch = (id, pageId) => [
+    { role: 'assistant', content: [{ type: 'toolCall', name, id, arguments: { pageId } }] },
+    {
+      role: 'toolResult',
+      toolName: name,
+      toolCallId: id,
+      content: [
+        {
+          type: 'text',
+          text:
+            Array.from({ length: 100 }, (_, i) => `uid=${id}_${i} button "Control ${i}"`).join('\n') +
+            `\nuid=${id}_101 StaticText "Funds ${id}"\n[Loop receipt ${id}]`,
+        },
+      ],
+    },
+  ];
+  const messages = [{ role: 'user', content: tag }, ...batch('11', 5), ...batch('12', 7), ...batch('13', 5)];
+  const original = structuredClone(messages);
+  const out = projectLoopContext(messages, s, tag).messages;
+  assert.equal(out.length, 7);
+  assert.deepEqual(out.slice(3), original.slice(3));
+  assert.deepEqual(messages, original);
+  assert.match(out[2].content[0].text, /100 unchanged snapshot lines[\s\S]*Funds 11[\s\S]*receipt 11/);
+  assert.ok(out[2].content[0].text.length < 200);
+});
+
 test('a large excerpt preserves an actual separate receipt rather than requiring a repeat read', () => {
   const s = start('Read log'),
     tag = `[pi-loop ${s.id} 1]`;

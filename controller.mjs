@@ -69,6 +69,7 @@ import { record } from './ledger.mjs';
 import { checkpointName, checkpointTool } from './checkpoint.mjs';
 import { clickRoute, exhausted, changeTarget, noteClick, observeUI, actionOnPage } from './ui-routes.mjs';
 import { profileReading } from './workload.mjs';
+import { rememberImage } from './visual-bank.mjs';
 import {
   denyRoute,
   noteObservation,
@@ -82,7 +83,7 @@ import {
 } from './supervisor.mjs';
 export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
-const controllerVersion = '3.0.5';
+const controllerVersion = '3.0.6';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -282,6 +283,7 @@ export function registerLoop(pi, openStore = store) {
       cache = undefined;
       watchWork(s, turn, priorWork);
       const task = s.workflow?.tasks.find((t) => t.id === turn.task);
+      turn.visual = !!(task && turn.native && !inspectFirst && visualChecks(task).length);
       const shot =
         task &&
         turn.native &&
@@ -311,7 +313,7 @@ export function registerLoop(pi, openStore = store) {
               ({ name, annotations: a }) =>
                 a?.readOnlyHint === true &&
                 !a.destructiveHint &&
-                /^mcp__\w+__\w*(?:status|runtime|worker|runner|script|service|process|telemetry|character)\w*$/i.test(
+                /^mcp__\w+__\w*(?:status|runtime|worker|runner|script|service|process|telemetry|character|dashboard)\w*$/i.test(
                   name,
                 ) &&
                 !/(?:start|reload|deploy|eval|bridge|update|stop|delete)/i.test(name) &&
@@ -440,7 +442,10 @@ export function registerLoop(pi, openStore = store) {
         )
           continue;
         const r = turn.seen.findLast((r) => r.imageCall === m.toolCallId);
-        if (r) r.presented = true;
+        if (r && !r.presented) {
+          r.presented = true;
+          rememberImage(s, turn, r, ctx.cwd);
+        }
       }
     }
     if (!hint) return projection;
@@ -575,6 +580,11 @@ export function registerLoop(pi, openStore = store) {
     if (decision.scoped && e.toolCallId && turn.batchSize <= 1) {
       const call = browserCall(e);
       const key = JSON.stringify(call);
+      if (['click', 'press_key', 'evaluate_script'].includes(call.op)) {
+        const page = localPages.get(call.args.pageId);
+        if (page) delete page.measurement;
+        turn.seen = turn.seen.filter((r) => r.kind !== 'pixels' || r.page !== call.args.pageId);
+      }
       if (call.op === 'take_screenshot' && e.toolName === call.name && call.args.filePath)
         turn.shot = { id: e.toolCallId, key, targets: shotTargets(call.args, ctx.cwd) };
       if (
@@ -589,6 +599,13 @@ export function registerLoop(pi, openStore = store) {
       else delete turn.scoped;
     } else delete turn.scoped;
     if (!decision.mutating) return;
+    if (!decision.scoped && !decision.wrapper)
+      for (const grant of localPages.values()) {
+        delete grant.measurement;
+        delete grant.pendingStep;
+        delete grant.modes;
+        delete grant.view;
+      }
     turn.batchMayMutate = true;
     turn.possiblyChanged = true;
     turn.missing.clear();
@@ -910,6 +927,8 @@ export function registerLoop(pi, openStore = store) {
     if (!r) return;
     if (!child) {
       if (file?.session) r.session = file.session;
+      if (pixels && file?.session && name === local.name && file.task === turn.task && r.rows)
+        file.measurement = r;
       if (e.parentToolCallId) r.parent = e.parentToolCallId;
       if (r.image) r.imageCall = e.toolCallId;
       if (localRead || observation?.name) r.name = 'codemode';
