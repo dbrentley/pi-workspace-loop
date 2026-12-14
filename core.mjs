@@ -12,7 +12,7 @@ import { hash, record } from './ledger.mjs';
 import { proofOf, readCoverage, resolveChecks, verifyLegacy } from './evidence.mjs';
 export { hash, store } from './ledger.mjs';
 export { receipt, proofOf } from './evidence.mjs';
-export const coreVersion = '3.0.8';
+export const coreVersion = '3.0.9';
 const suspect =
   /(?:-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{8,}|\bBearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|:\/\/[^\s/]+:[^\s/]+@)/i;
 class ReportError extends Error {}
@@ -203,7 +203,7 @@ export function finish(s, r, receipts, env = {}) {
     env.accept?.(evidence);
     if (!remaining(s)) return halt(s, 'paused', 'Elapsed-time limit');
     if (decision) {
-      if (decision.pause && env.deferBlock?.(decision.reason)) return;
+      if (decision.pause && env.deferBlock?.(decision.reason, decision.kind)) return;
       if (decision.pause) return halt(s, 'paused', decision.reason);
       s.next = decision.reason;
     } else {

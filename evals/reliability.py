@@ -153,7 +153,7 @@ class Model(http.server.BaseHTTPRequestHandler):
                 else:
                     ids=re.findall(r'Loop receipt (\w+)',str(msgs))
                     steps=[('codemode',{'code':'return await tools.mcp__fixture__mainframe_get_dashboard({"id":"current","character":"Ari"});'}),
-                           (cp,dict(result='working' if i==2 else 'blocked',summary='Status lacks identity',next='Identify the active script to avoid a duplicate.',need='uncertain-effect',evidence=ids[-1:]))]
+                           (cp,dict(result='working' if i==2 else 'blocked',summary='Status lacks identity',next='Identify the active script to avoid a duplicate.' if i==2 else 'Provide the script name or slot shown in the browser CODE runner.',need='uncertain-effect',evidence=ids[-1:]))]
             elif case == 'worker':
                 ids = re.findall(r'Loop receipt (\w+)', str(msgs))
                 query = ('codemode', {'code':'return await tools.mcp__fixture__get_worker({"id":"current"});'})

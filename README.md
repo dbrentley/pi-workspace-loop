@@ -2,7 +2,11 @@
 
 Give Pi a goal once. `/loop start` inspects what you supplied, works through the necessary tasks, and checks the result in a separate audit. `/loop design` stops at a reviewed specification. Both keep a per-workspace checkpoint. Pi must be running; this is not a daemon. There is **no default time or iteration cap**. Normal provider costs apply.
 
-## What's new in 3.0.8
+## What's new in 3.0.9
+
+A request for a runner name is not a request for a file. The loop now respects typed decisions and uncertain effects before scheduling a missing-file inspection. Bare acronyms such as CODE or API no longer count as undeclared files. When a fresh duplicate check lacks workload identity, the pause notice keeps the corresponding status receipts regardless of how the model phrases the next step. This does not identify an unnamed runner or authorize another start.
+
+## Changes in 3.0.8
 
 When an existing runner cannot be identified, the pause notice shows the inconclusive receipts. If the blocked request is an independent operator addition, it can also offer an explicit scope change, for example `/loop resume Cancel T24.`. Use that **only** to withdraw the request, not to retry it. This does not stop the runner, verify the withdrawn task, or skip the remaining audit. Independent constraints such as no deployment and offline testing stay in effect. `/loop results` records the withdrawal separately. Plain resume keeps the request and needs fresh evidence.
 
@@ -75,7 +79,7 @@ To update an existing GitHub installation instead, pause any active loop, exit P
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Restart Pi in the same workspace and run `/loop status`. For this release, check that it shows **Controller: 3.0.8; validator: 3.0.8**. A manual extension in `~/.pi/agent/extensions/pi-loop/` is a separate installation; move it out of the extensions directory before loading a package copy. Updating the code never resumes a paused run.
+Restart Pi in the same workspace and run `/loop status`. For this release, check that it shows **Controller: 3.0.9; validator: 3.0.9**. A manual extension in `~/.pi/agent/extensions/pi-loop/` is a separate installation; move it out of the extensions directory before loading a package copy. Updating the code never resumes a paused run.
 
 ```text
 /loop design Make a tower defense game worth watching when the bot plays.

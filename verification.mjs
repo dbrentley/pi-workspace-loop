@@ -344,10 +344,18 @@ export function blocker(s, r, fields, env) {
         .split(/[^\w./-]+/)
         .includes(path.basename(v.path).toLowerCase()),
   );
+  // A bare acronym in prose is not a path. Preserve declared extensionless
+  // inputs and explicit file references, but don't route 'provide API status'
+  // into a forced read, or let API shadow a later concrete path.
+  const explicit = msg.match(/(?:\bfile\s*:?\s+|[`"'])([A-Z][A-Z0-9_]+)(?=[`"',:;.!?\s]|$)/)?.[1];
+  const dotted = msg.match(/(?:^|\s|[`"'])([\w./-]+\.[a-zA-Z0-9]+)(?=[`"',:;.!?\s]|$)/)?.[1];
   const file =
     r.blocker?.path ||
-    msg.match(new RegExp('(?:^|\\s|[`"\'])' + subject + '(?=[`"\',:;.!?\\s]|$)'))?.[1] ||
-    (named.length === 1 ? named[0].path : null);
+    dotted ||
+    (named.length === 1 ? named[0].path : null) ||
+    explicit ||
+    (r.blocker?.kind === 'missing-file' &&
+      msg.match(new RegExp('(?:^|\\s|[`"\'])' + subject + '(?=[`"\',:;.!?\\s]|$)'))?.[1]);
   const p = localPath(file, env.cwd);
   if (
     p &&
@@ -356,8 +364,11 @@ export function blocker(s, r, fields, env) {
     )
   )
     return { pause: true, reason: 'Sensitive input needs user review: ' + msg };
-  if (env.webOnly || !missing || !p)
-    return { pause: true, reason: 'User input needed (agent report): ' + msg };
+  // A typed decision or uncertain external effect takes precedence over
+  // incidental file names and request verbs in the operator-facing text.
+  const kind = r.blocker?.kind;
+  if (env.webOnly || ['decision', 'uncertain-effect'].includes(kind) || !missing || !p)
+    return { pause: true, kind, reason: 'User input needed (agent report): ' + msg };
   if (env.missing?.has(p)) return { pause: true, reason: 'Missing file observed: ' + p + '. ' + msg };
   if (s.triage)
     return {

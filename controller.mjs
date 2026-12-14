@@ -83,7 +83,7 @@ import {
 } from './supervisor.mjs';
 export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
-const controllerVersion = '3.0.8';
+const controllerVersion = '3.0.9';
 
 export function registerLoop(pi, openStore = store) {
   let db,

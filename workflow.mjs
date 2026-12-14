@@ -8,7 +8,7 @@ import { record } from './ledger.mjs';
 import { offlineTask, taskGoal, trackingSource } from './scope.mjs';
 import { playbook, contract } from './playbooks.mjs';
 import { workMemory } from './supervisor.mjs';
-import { identityGap } from './workload.mjs';
+import { identityGap, liveReading } from './workload.mjs';
 import { visualGuide } from './visual.mjs';
 import {
   outputs,
@@ -818,7 +818,7 @@ export function finishWorkflow(s, r, seen, env) {
       before = s.actions;
     if (r.state === 'done') report.state = 'more';
     const completing = r.state === 'done';
-    let proof, contract;
+    let proof, contract, blockKind;
     const checks = criteriaFor(s, t, env.cwd);
     finish(s, report, seen, {
       ...env,
@@ -848,7 +848,8 @@ export function finishWorkflow(s, r, seen, env) {
         for (const p of evidence) p.versions = { ...p.versions, ...contract.linked };
       },
       accept: (e) => (proof = e),
-      deferBlock: (reason) => {
+      deferBlock: (reason, kind) => {
+        blockKind = kind;
         t.state = 'blocked';
         t.blocker = reason;
         s.triage = null;
@@ -860,17 +861,12 @@ export function finishWorkflow(s, r, seen, env) {
       const activation = checks.find((c) => c.kind === 'running');
       const gap = identityGap(s, t, activation, seen);
       if (gap) t.identityGap = gap;
-      if (
-        activation?.preflight &&
-        r.blocker?.kind === 'uncertain-effect' &&
-        gap &&
-        /duplicate|identity|running (?:script|worker|job|service)|active (?:script|worker|runner)/i.test(
-          r.next,
-        )
-      ) {
+      // A fresh inconclusive preflight and typed uncertainty establish the
+      // gap. Do not require the model to repeat keywords in its next step.
+      if (gap && blockKind === 'uncertain-effect') {
         t.blocker = `Active workload identity missing: need a read-only view identifying the running ${activation.subject} ${activation.type}. A host status or saved profile cannot rule out a duplicate. Resume when a named runtime is visible.`;
         t.blockedObservations = seen
-          .filter((r) => r.observed)
+          .filter((r) => liveReading(r, activation.character))
           .map((r) => r.digest)
           .slice(-8);
         record(s, 'identity-blocked', { task: t.id, observations: t.blockedObservations });

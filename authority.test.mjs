@@ -14,6 +14,7 @@ import { flowPrompt, finishWorkflow, scheduleTask, selectTask, sourcesFor } from
 import { retryRoot } from './scheduling.mjs';
 import { taskGoal } from './scope.mjs';
 import { policy } from './policy.mjs';
+import { blocker } from './verification.mjs';
 import { resultsText } from './results.mjs';
 import { profileReading, workload } from './workload.mjs';
 
@@ -486,6 +487,66 @@ test('Shelly 667: dashboard and list profile observations cannot impersonate a l
     report([{ ...named, profile: { ...row.profile, online: false } }]),
   ])
     assert.throws(() => verify(r), /running/);
+});
+
+for (const [i, next] of [
+  [670, 'A read-only view showing the script name or slot currently running in the browser client.'],
+  [
+    671,
+    'Provide the active script name or slot shown in the browser CODE runner so I can determine whether basic leveling is already running.',
+  ],
+])
+  test(`Shelly ${i}: an unnamed runtime is not a missing workspace file`, (t) => {
+    const { s, current, cwd } = board(t);
+    s.workflow.tasks = [current];
+    s.workflow.active = current.id;
+    s.phase = 'active';
+    current.state = 'doing';
+    current.proof = [];
+    delete current.verifiedCriteria;
+    const r = observation(
+      { success: true, character: 'Aria', runtime: 'browser', online: true, code_running: true },
+      query,
+      'mcp__game__browser_code_status',
+    );
+    finishWorkflow(
+      s,
+      {
+        task: current.id,
+        taskResult: 'blocked',
+        blocker: { kind: 'uncertain-effect' },
+        action: 'The runner did not report its name. Starting could duplicate the active loop.',
+        next,
+        checks: [],
+      },
+      [r],
+      { cwd, native: true },
+    );
+    assert.ok(!s.triage);
+    assert.equal(s.phase, 'paused');
+    assert.match(s.reason, /Active workload identity missing/);
+    assert.deepEqual(current.blockedObservations, [r.digest]);
+    assert.ok(pauseNotice(s).includes(r.digest));
+    const resumed = continueRun(s, '', cwd);
+    assert.ok(!resumed.triage);
+    assert.equal(resumed.workflow.stage, 'execute');
+  });
+test('typed uncertainty, user decisions and bare acronyms do not initiate file discovery', () => {
+  for (const [kind, next] of [
+    ['uncertain-effect', 'Provide API status for worker.js'],
+    ['decision', 'Provide a choice between A.md and B.md'],
+    ['input', 'Provide the API endpoint'],
+    [undefined, 'Provide a CODE runner name'],
+  ]) {
+    const s = start('Inspect GUIDE');
+    assert.ok(blocker(s, { blocker: { kind } }, { next }, { cwd: process.cwd() }).pause);
+    assert.ok(!s.triage);
+  }
+  for (const next of ['Please provide GUIDE', 'Missing file LICENSE', 'Please provide input.md']) {
+    const s = start('Inspect GUIDE');
+    assert.ok(!blocker(s, { blocker: { kind: 'input' } }, { next }, { cwd: process.cwd() }).pause);
+    assert.ok(s.triage);
+  }
 });
 
 test('Shelly 669: withdrawing an optional activation keeps independent limits, not a grant or success', (t) => {

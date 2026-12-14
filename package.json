@@ -1,6 +1,6 @@
 {
   "name": "pi-workspace-loop",
-  "version": "3.0.8",
+  "version": "3.0.9",
   "description": "A checkpointed, goal-oriented /loop command for Pi",
   "keywords": ["pi-package"],
   "engines": { "node": ">=22.13.0" },
