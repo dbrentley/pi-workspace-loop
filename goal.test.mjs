@@ -252,6 +252,26 @@ function fixture(t, goal = 'Create calendar.txt containing "July" from RULES.md.
   }
   return { s, cwd, read, write, step };
 }
+test('completion after a repair retains original work separately from final checks and outside model history', (t) => {
+  const { s, cwd, step, read } = fixture(t, 'Create calendar.txt.');
+  s.workflow.tasks[0].touched = ['calendar.txt'];
+  step('Built the calendar layout.\n\nOld test claims.\nREADY', [read('calendar.txt')]);
+  step('Correct the title.\nFIX', [read('calendar.txt')]);
+  s.goalLoop.notes = [];
+  assert.match(goalPrompt(s, {}, cwd), /Built the calendar layout/);
+  step('Corrected the heading.\nREADY', [read('calendar.txt')]);
+  assert.doesNotMatch(goalPrompt(s, {}, cwd), /Built the calendar layout|Corrected the heading/);
+  step('Verified July.\nVERIFIED', [read('calendar.txt')]);
+  const content = goalCard(s, cwd, true, false);
+  assert.match(
+    content,
+    /Built the calendar layout.*Corrected the heading.*<file:.*calendar.txt>.*Verified July/s,
+  );
+  assert.doesNotMatch(content, /Old test claims|Receipts:/);
+  const result = { role: 'custom', customType: 'loop-result', display: true, content };
+  const next = { role: 'user', content: 'What next?' };
+  assert.deepEqual(projectLoopContext([result, next], s).messages, [next]);
+});
 test('Ada: oversized writes and edits retain tool identity, outcome and path without leaking payloads or changing the session', (t) => {
   const { s } = fixture(t);
   const tag = `[pi-loop ${s.id} 1]`;

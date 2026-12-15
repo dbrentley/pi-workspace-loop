@@ -138,7 +138,7 @@ function handoffLinks(s, tasks, proof, cwd, full) {
   const all = [...links.values()];
   return full || all.length <= 6 ? all : [...all.slice(0, 6), `+ ${all.length - 6} more in /loop results`];
 }
-export function goalCard(s, cwd, full = false) {
+export function goalCard(s, cwd, full = false, includeReceipts = full) {
   const tasks = (s.workflow?.tasks || []).filter((t) => t.state === 'verified' && !unsupported(s, t));
   const proof = [...(s.finalResult?.proof || s.evidence || []), ...tasks.flatMap((t) => t.proof || [])];
   const title =
@@ -177,11 +177,21 @@ export function goalCard(s, cwd, full = false) {
   const workChecks = kinds(tasks.flatMap((t) => t.proof || []));
   const reviewChecks = kinds(s.finalResult?.proof || s.evidence || []);
   const receipts = [...new Set(proof.filter((p) => p.id).map((p) => `${p.tool}:${p.id}`))];
+  const chat = full && !includeReceipts;
+  const heading = (label) => (chat ? `### ${label}\n\n` : label + '\n');
   return [
-    title,
-    work && work !== review && 'Work performed\n' + excerpt(work, full ? Infinity : 640),
-    links.length && 'Files and links\n' + links.join('\n'),
-    review && (tasks.length ? 'Final review' : 'Result') + '\n' + excerpt(review, full ? Infinity : 540),
+    chat ? '## Loop complete\n\n' + title.replace(/^complete: /, '') : title,
+    full &&
+      s.goalLoop?.initialWork &&
+      !work.includes(s.goalLoop.initialWork) &&
+      heading('Earlier implementation (before review fixes; not final proof)') + s.goalLoop.initialWork,
+    work && work !== review && heading('Work performed') + excerpt(work, full ? Infinity : 640),
+    links.length &&
+      heading('Files and links') +
+        (chat
+          ? links.map((l) => '- ' + l.replace(/ — (file:[^\s<>]+)$/, ' — <$1>')).join('\n')
+          : links.join('\n')),
+    review && heading(tasks.length ? 'Final review' : 'Result') + excerpt(review, full ? Infinity : 540),
     legacy?.length && legacy.map((url) => 'Evidence: ' + url + ' (unversioned)').join('\n'),
     [
       workChecks && 'Implementation evidence: ' + workChecks,
@@ -190,7 +200,7 @@ export function goalCard(s, cwd, full = false) {
       .filter(Boolean)
       .join('\n'),
     tasks.length && !s.goalLoop && 'Verified tasks: ' + tasks.length,
-    full && receipts.length && 'Receipts: ' + receipts.join(', '),
+    includeReceipts && receipts.length && 'Receipts: ' + receipts.join(', '),
     s.quarantine && 'Unconfirmed actions were not counted as proof. See /loop history.',
     (s.i || s.usage) &&
       'Run: ' +

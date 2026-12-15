@@ -439,6 +439,15 @@ def run(case):
                     elif case=='direct_empty':
                         assert s['phase']=='paused' and not calendar.exists() and 'finalResult' not in s and s['i']==3, (msg,server.trace)
                     else:
+                        pi.stdin.write(json.dumps({'type':'get_messages','id':'handoff'})+'\n')
+                        pi.stdin.flush()
+                        while time.monotonic()<deadline:
+                            response=events.get(timeout=6)
+                            if response.get('id')=='handoff': break
+                        handoffs=[m for m in response['data']['messages'] if m.get('customType')=='loop-result']
+                        assert len(handoffs)==1 and handoffs[0]['display'] and response['data']['messages'][-1]==handoffs[0], (case,len(handoffs))
+                        msg=handoffs[0]['content']
+                        assert 'Work performed' in msg and 'Final review' in msg and '/loop results' in msg
                         if case=='direct_tabs':
                             ops=(project/'observed.log').read_text().splitlines()
                             assert 'Capture: final view.png' in msg and 'final%20view.png' in msg and not (project/'.loop-tmp/check.txt').exists() and any(k=='scratch-removed' for k,_ in log) and server.guided and ops==['new_page','list_pages','take_snapshot','list_pages','click','list_pages','take_snapshot','take_snapshot','take_screenshot','list_pages','close_page','new_page','list_pages','take_snapshot','list_pages','click','list_pages','take_snapshot','list_pages','close_page'],(msg,server.trace,ops)

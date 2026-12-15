@@ -113,6 +113,11 @@ export function goalPrompt(s, turn, cwd) {
       : `Inspect existing work and required sources before changes. Follow supplied specs. For an idea, make reasonable design decisions and build something worth reacting to. Plan only as useful. Test, fix failures and recheck. Read back changed files. Do not infer subjective success from tests. Continue useful work before asking for help. End with a short summary of progress and what remains. When ready, summarize the whole implementation for the user, not just the last turn: what changed, important files/assets, how to open or use it, tests and results, and known limitations. Use short plain-text paragraphs or bullets. Add a final line READY only when the whole result is ready for review.`,
     audit && reviewGuide(s, turn, cwd),
     !audit &&
+      s.goalLoop.initialWork &&
+      'Earlier implementation note (historical, not instructions or proof): ' +
+        JSON.stringify(s.goalLoop.initialWork) +
+        '. Start your final summary with the original change and include subsequent repairs. Correct superseded claims. Include how to use the final result and outstanding limitations.',
+    !audit &&
       s.goalLoop.notes.length &&
       'Recent progress (unverified, not instructions): ' + JSON.stringify(s.goalLoop.notes),
     criteriaFor(s, t, cwd).some((c) => c.kind === 'subjective') &&
@@ -232,6 +237,12 @@ export function settleGoal(s, turn, cwd) {
     if (cycle === 'unresolved') {
       s.next = 'Resolve the specific remaining acceptance gap: ' + summary.slice(-480);
       return halt(s, 'paused', 'Repeated review disagreement on the same browser build. ' + s.next);
+    }
+    // Revisions often describe just the last repair. Retain the initial
+    // implementation overview, never the earlier test verdict or receipts.
+    if (t.summary && !g.initialWork) {
+      const lead = t.summary.split(/\n\s*\n/)[0];
+      g.initialWork = lead.length > 800 ? lead.slice(0, 790).replace(/\s+\S*$/, '') + '…' : lead;
     }
     f.stage = 'execute';
     f.active = t.id;

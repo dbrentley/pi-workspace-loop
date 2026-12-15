@@ -233,6 +233,12 @@ export function projectLoopContext(messages, s, current = null, budget = 120000,
   const out = [],
     amendments = new Set(s.goalAmendments || []);
   for (const m of messages) {
+    // The displayed handoff is for the operator. Keep the existing compact
+    // context handoff; don't re-import historical output as instructions.
+    if (m.role === 'custom' && m.customType === 'loop-result') {
+      changed = true;
+      continue;
+    }
     if (m.role === 'user') {
       const value = text(m),
         tag = typeof value === 'string' && marker.exec(value);

@@ -1,4 +1,6 @@
-# Workspace Loop 4.0.4 — design contract
+# Workspace Loop 4.0.5 — design contract
+
+After direct completion is persisted, the controller posts a display-only `loop-result` custom message without triggering another turn. The context hook excludes this message from model input. The first implementation overview retained across review repairs is historical, not evidence, and is never handed to the independent reviewer. Chat links describe completion time; `/loop results` checks versions again.
 
 Direct reviews may inspect up to twelve in-memory excerpts from matching scoped local Chrome observations. Intermediate states are historical, not fresh proof, and the implementation verdict stays out of the review context. Exact HTML targets are derived only from the loaded document of a current, criterion-bound browser observation, not arbitrary files in its version map. Managed review input requires previous interaction, a fresh isolated review context, live ownership checks, normal policy, replay protection and journaling. Version-matched review reads can span review dispatches, never cross from implementation. Repeated returns on the same browser build are redirected to inspection and bounded without granting verification.
 

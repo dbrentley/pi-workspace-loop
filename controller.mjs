@@ -91,7 +91,7 @@ export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
 import { tabName, tabTool, tabLimit } from './tabs.mjs';
 import { prepareGoal, missingSources, rememberSource } from './goal.mjs';
-const controllerVersion = '4.0.4';
+const controllerVersion = '4.0.5';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -250,6 +250,23 @@ export function registerLoop(pi, openStore = store) {
     if (s.phase === 'active') schedule();
     else {
       cancel();
+      if (s.phase === 'complete' && s.goalLoop && pi.sendMessage) {
+        // A notification isn't part of the conversation. Append the handoff
+        // only after successful settlement, without dispatching another turn.
+        try {
+          pi.sendMessage(
+            {
+              customType: 'loop-result',
+              content: goalCard(s, ctx.cwd, true, false) + '\n\nEvidence details: /loop results',
+              display: true,
+            },
+            { triggerTurn: false },
+          );
+          return notify('complete: Handoff saved in chat. Evidence details: /loop results');
+        } catch {
+          // Fall back to the ordinary completion card if the session closed.
+        }
+      }
       show();
     }
   }
