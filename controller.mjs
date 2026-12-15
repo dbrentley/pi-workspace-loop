@@ -102,7 +102,7 @@ import {
 } from './research.mjs';
 import { calcName, calcTool } from './calculation.mjs';
 import { investigationHint } from './investigation.mjs';
-const controllerVersion = '4.3.0';
+const controllerVersion = '4.3.1';
 
 export function registerLoop(pi, openStore = store) {
   let db,

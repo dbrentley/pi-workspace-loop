@@ -175,7 +175,9 @@ export function continueRun(state, text, cwd, history) {
     s.design?.research &&
     s.design.claimed &&
     s.design.stage === 'draft' &&
-    /^Design verification stalled: Use the stage marker/.test(reason)
+    /^Design verification stalled: (?:Use the stage marker|Remove the search listing URL|Uninspected URL in ## Sources)/.test(
+      reason,
+    )
   ) {
     s.design.readbackOnly = true;
     s.next = `Read the saved ${s.design.file} and report DRAFT with a matching QUOTE. No new discovery needed.`;

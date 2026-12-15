@@ -8,6 +8,25 @@ import {newDesign,designGate,designPrompt,finishDesign,referencedSources} from '
 import {webMode} from './web.mjs';
 import {continueRun} from './commands.mjs';
 
+test('research resume: search logs and access failures neither support claims nor require review fetches',t=>{
+ const {dir,s,save,read}=setup(t);const source='https://example.org/rules',failed='https://example.org/products/games';
+ const body=doc+`## Sources\n- ${source} — the rules explain scoring.\n- https://www.bing.com/search?q=rules and https://www.bing.com/search?q=manual — public search listings used only to reach the URLs above. Not evidence about the product.\n- ${failed} — inspected, but the fetch returned an empty JavaScript shell. Recorded as the concrete access failure rather than as a source of facts.`;
+ save(body);s.inFlight=false;s.i=5;s.design.research={words:['game'],pages:[{url:source,iteration:4}],candidates:[source,failed]};
+ halt(s,'paused','Design verification stalled: Remove the search listing URL from ## Sources. Cite the actual inspected pages, not the search.');
+ const a=continueRun(s,'',dir);assert.match(designPrompt(a),/READBACK ONLY/);
+ finishDesign(a,'DRAFT: saved\nQUOTE: Watch the bot.',[read(body)],dir);assert.equal(a.design.stage,'review',a.next);
+ assert.deepEqual(a.design.research.reviewUrls,[source]);const ready='READY: behavior testable\nQUOTE: Watch the bot.';
+ finishDesign(a,ready,[read(body)],dir);assert.notEqual(a.phase,'complete');a.design.research.pages[0].iteration=a.i;
+ finishDesign(a,ready,[read(body)],dir);assert.equal(a.phase,'complete');
+});
+test('research progress clears prior stalls only once per real transition, never on repeated citation errors',t=>{
+ const {s,save,read,settle}=setup(t);const url='https://example.org/rules';s.design.research={pages:[],candidates:[url]};s.stalls=3;
+ settle('',[]);assert.equal(s.phase,'active');assert.equal(s.stalls,0);settle('',[]);assert.equal(s.stalls,1);
+ s.design.research.pages.push({url,iteration:1});settle('',[]);assert.equal(s.stalls,0);assert.doesNotMatch(s.next,/QUOTE/);
+ s.stalls=3;const body=doc+'## Sources\n- https://www.bing.com/search?q=rules — Confirms scoring.';save(body);
+ const submit=()=>settle('DRAFT: saved\nQUOTE: Watch the bot.',[read(body)]);submit();assert.equal(s.phase,'active');assert.match(s.next,/remove.*listing/i);assert.equal(s.stalls,0);
+ for(let i=0;i<4;i++)submit();assert.equal(s.phase,'paused');
+});
 test('resume a saved research draft without repeating discovery; only actual sources need fresh proof',t=>{
  const {s,dir,save,read}=setup(t);const url='https://example.org/catalog';
  const body=doc+`## Sources\n- https://www.bing.com/search?q=game — Discovery listing only (fallback); not evidence.\n- ${url} — Catalog lists games.\n`;

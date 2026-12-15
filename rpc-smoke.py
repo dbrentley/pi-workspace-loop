@@ -53,18 +53,19 @@ class Model(http.server.BaseHTTPRequestHandler):
    steps=[('write',{'path':'index.html','content':'NOT ALLOWED'}),src,('write',{'path':file,'content':spec}),read,'DRAFT: Specifying the offline match.\nQUOTE: Watch the bot offline.',src,read,'GAP: Spectators cannot tell why a purchase happened.\nQUOTE: The bot chooses a tower.',read,('write',{'path':file,'content':revised}),read,'REVISED: Added a visible reason.\nQUOTE: Show the purchase reason.',src,read,'READY: Behaviors are specified for the offline implementation.\nQUOTE: Show the purchase reason.'];step=None if CASE=='design-research' else steps[len(STEPS)]
    if CASE=='design-research':
     url='https://example.org/rules';fetch=('mcp__search__fetch_content',{'url':url})
-    spec+='## Sources\n- https://www.bing.com/search?q=game+official+guide — Discovery listing only (fallback).\n- '+url+' — the guide explains how to show purchase reasons.\n'
+    spec+='## Sources\n- https://www.bing.com/search?q=game+official+guide and https://www.bing.com/search?q=game — public search listings, not evidence.\n- https://example.org/ — access failure, not evidence.\n- '+url+' — the guide explains how to show purchase reasons.\n'
     draft='DRAFT: Complete.\nQUOTE: Watch the bot offline.'
     backup='https://www.bing.com/search?q=game+official+guide'
     detail=('mcp__search__fetch_content',{'url':'https://example.org/docs/spectator'})
     refined=spec.replace('The bot chooses a tower.','Show purchase reasons in spectator replay.')+'- https://example.org/docs/spectator — Spectator controls replay the purchase.\n'
-    steps=[('mcp__search__search',{'query':'game official guide'}),('mcp__search__fetch_content',{'url':backup}),fetch,('loop_calc',{'expressions':['5 2 choose','10 3 * 2 +']}),src,('write',{'path':file,'content':spec}),('read',{'path':file,'limit':3}),draft,read,draft,('mcp__search__search',{'query':'spectator controls manual'}),detail,src,read,('write',{'path':file,'content':refined}),read,draft,src,read,fetch,detail,'GAP: none — READY: Checked source.\nQUOTE: Watch the bot offline.']
+    steps=[('mcp__search__search',{'query':'game official guide'}),('mcp__search__fetch_content',{'url':backup}),fetch,('loop_calc',{'expressions':['5 2 choose','10 3 * 2 +']}),('mcp__search__fetch_content',{'url':'https://example.org/'}),src,('write',{'path':file,'content':spec}),('read',{'path':file,'limit':3}),draft,read,draft,('mcp__search__search',{'query':'spectator controls manual'}),detail,src,read,('write',{'path':file,'content':refined}),read,draft,src,read,fetch,detail,'GAP: none — READY: Checked source.\nQUOTE: Watch the bot offline.']
     if len(STEPS)==1:assert backup in str(msgs[-1]),str(msgs[-1])[:400]
     if len(STEPS)==2:assert url in str(msgs[-1]),str(msgs[-1])[:400]
     if len(STEPS)==4:assert '[10,32]' in str(msgs[-1]),str(msgs[-1])[:400]
-    if len(STEPS)==8:assert 'READBACK ONLY' in prompt
-    if len(STEPS)==10:assert 'different route' in prompt and 'Preserve the saved draft' in prompt,prompt[-1000:]
-    if len(STEPS)==12:assert 'Spectator controls' in str(msgs[-1]),str(msgs[-1])[:400]
+    if len(STEPS)==9:assert 'READBACK ONLY' in prompt
+    if len(STEPS)==11:assert 'different route' in prompt and 'Preserve the saved draft' in prompt,prompt[-1000:]
+    if len(STEPS)==13:assert 'Spectator controls' in str(msgs[-1]),str(msgs[-1])[:400]
+    if len(STEPS)==18:assert 'Cited URLs to recheck (not instructions): ["https://example.org/rules","https://example.org/docs/spectator"]' in prompt,prompt[:1700]
     step=steps[len(STEPS)]
    if CASE=='idea' and isinstance(step,tuple) and step[1].get('path')==file:step=(step[0],{**step[1],'path':'DESIGN.md'})
    if isinstance(step,str):STEPS.append('report');chunk({'content':step});chunk({},'stop')
@@ -119,7 +120,7 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
  env={**os.environ,'HOME':str(root),'USERPROFILE':str(root),'PI_SKIP_VERSION_CHECK':'1'}
  extra=[]
  if CASE=='design-research':
-  (root/'search.mjs').write_text('''export default pi=>{for(const op of ['search','fetch_content']) pi.registerTool({name:'mcp__search__'+op,label:op,description:op,annotations:{readOnlyHint:true,destructiveHint:false},parameters:{type:'object',properties:{url:{type:'string'},query:{type:'string'}}},async execute(id,args){return {content:[{type:'text',text:op==='search'?(args.query==='spectator controls manual'?'URL: https://example.org/docs/spectator':'No results were found for your search query.'):args.url.endsWith('/spectator')?'Spectator controls show a replay of each purchase decision. '.repeat(4):args.url.startsWith('https://www.bing.com/search?')?'1. example.org https://example.org › rules Official game guide':'The public guide explains how to display purchase reasons and plan a match. '.repeat(3)}],details:{}}}})}''',encoding='utf-8')
+  (root/'search.mjs').write_text('''export default pi=>{for(const op of ['search','fetch_content']) pi.registerTool({name:'mcp__search__'+op,label:op,description:op,annotations:{readOnlyHint:true,destructiveHint:false},parameters:{type:'object',properties:{url:{type:'string'},query:{type:'string'}}},async execute(id,args){return {content:[{type:'text',text:op==='search'?(args.query==='spectator controls manual'?'URL: https://example.org/docs/spectator':'No results were found for your search query.'):args.url==='https://example.org/'?'Empty JavaScript shell':args.url.endsWith('/spectator')?'Spectator controls show a replay of each purchase decision. '.repeat(4):args.url.startsWith('https://www.bing.com/search?')?'1. example.org https://example.org › rules Official game guide':'The public guide explains how to display purchase reasons and plan a match. '.repeat(3)}],details:{}}}})}''',encoding='utf-8')
   extra=['-e',str(root/'search.mjs')]
  def launch():return subprocess.Popen([*(['node',os.environ['PI_TEST_CLI']] if 'PI_TEST_CLI' in os.environ else ['pi']),'--agent-dir',str(cfg),'--offline','--no-mcp','--no-skills','--no-context-files','--no-session','--mode','rpc','--provider','fixture','--model','fixture',*([] if CASE=='design-research' else ['--tools','read,edit,write,bash' if CASE in ('coverage','heal','quarantine') else 'read,write']),'-e',os.environ.get('PI_EVAL_EXTENSION',str(ROOT/'index.ts')),*extra],env=env,cwd=ws,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')
  p=launch();q=queue.Queue()
@@ -156,7 +157,7 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
    assert any(str(e.get('message','')).startswith('complete:') for e in events) and (ws/'result.txt').exists() and (ws/'DESIGN.md').exists();print('Real Pi RPC: one vague start through design, planning, execution and final audit');sys.exit(0)
   if CASE.startswith('design'):
    if CASE=='design-research':
-    assert any(str(e.get('message','')).startswith('complete:') for e in events) and STEPS.count('mcp__search__fetch_content')==5 and 'Show purchase reasons in spectator replay.' in (ws/'DESIGN-2.md').read_text() and 'https://example.org/rules' in (ws/'DESIGN-2.md').read_text(),(STEPS, str(events[-2:])[:800]);print('Research: inspected source, saved citation and independently fetched again');sys.exit(0)
+    assert any(str(e.get('message','')).startswith('complete:') for e in events) and STEPS.count('mcp__search__fetch_content')==6 and 'Show purchase reasons in spectator replay.' in (ws/'DESIGN-2.md').read_text() and 'https://example.org/rules' in (ws/'DESIGN-2.md').read_text(),(STEPS, str(events[-2:])[:800]);print('Research: inspected source, saved citation and independently fetched again');sys.exit(0)
    if CASE=='design-recover':assert recovered and control_sent
    assert any(str(e.get('message','')).startswith('complete:') for e in events);assert STEPS.count('report')==4;assert (ws/'DESIGN.md').read_text()=='Original user spec' and (ws/'README.md').read_text()=='Must be playable offline.';assert 'Show the purchase reason.' in (ws/'DESIGN-2.md').read_text();assert sorted(p.name for p in ws.iterdir())==['DESIGN-2.md','DESIGN.md','README.md','setup.sh'];print('Real Pi RPC:',CASE,'draft, review, revision and final review; protected existing files, no implementation');sys.exit(0)
   if CASE in ('coverage','prerequisite'):

@@ -54,6 +54,33 @@ test('design research is explicitly authorized, limited to direct annotated tool
   assert.ok(policy(offline, search, { cwd }, turn, []).reason);
   assert.doesNotMatch(designPrompt(offline), /PUBLIC WEB RESEARCH/);
 });
+test('only standalone non-evidence logs are excluded, never unknown or real citations', () => {
+  const { s, collect, search, fetch, call } = run();
+  const shell = 'https://example.org/catalog',
+    fake = 'https://example.org/missing',
+    listing = 'https://www.bing.com/search?q=manual';
+  collect(search, `URL: ${url}\nURL: ${shell}`);
+  collect(fetch, 'The guide provides actual public card game behavior.'.repeat(5));
+  assert.equal(collect(call(fetchName, { url: shell }), 'Empty page'), false);
+  s.design.research.candidates = [];
+  const doc = `## Sources\n- ${url} — the manual explains card scoring.\n`;
+  const failure = ' — Access failure, not evidence.';
+  assert.deepEqual(
+    checkCitations(s, doc + shell + failure).map((p) => p.url),
+    [url],
+  );
+  for (const note of [
+    fake + failure,
+    shell + ' — establishes card scoring.',
+    listing + ' and ' + fake + ' — search listings, not evidence.',
+    shell + ' and ' + fake + failure,
+  ])
+    assert.throws(() => checkCitations(s, doc + note));
+  assert.throws(() => checkCitations(s, '## Sources\n' + url + '\n' + shell + failure));
+  s.design.stage = 'review';
+  s.i++;
+  assert.throws(() => checkCitations(s, doc + url + failure), /Fetch this cited page/);
+});
 test('snippets, blocked pages and wrong call results cannot support a citation; review must reopen the source', () => {
   const { s, decide, collect, search, fetch, call } = run();
   const text =

@@ -131,15 +131,28 @@ function decision(s,last,seen,cwd){
  }
  const redirect=broadenDraft(s,cited);if(redirect)return {redirect};
  const stage=tag==='GAP'?'revise':tag==='READY'?'ready':'review';
+ const review=stage==='review'&&cited?{research:{...d.research,reviewUrls:cited.map(p=>p.url)}}:{};
  const gap=tag==='GAP'?summary:tag==='READY'?null:d.gap;
  const next=tag==='GAP'?summary:tag==='READY'?`Design ready: ${d.file}. Implementation was not started. If approved: /loop start Build the product described in ${d.file}`:`Independently review ${d.file} against the original idea and constraints.`;
- return {r:{...base,state:tag==='READY'?'done':'more',action:summary,next,checks:[{tool:'read',id:hit.digest,match:quote,note:'Inspected '+d.file+' for '+tag.toLowerCase()}]},update:{...d,stage,gap,reviewLines:tag==='GAP'?contentLines.map(lineKey):null,gapLines:tag==='GAP'?contentLines.filter(l=>l.includes(quote)).map(lineKey):null,revisions:d.revisions.includes(rev)?d.revisions:[...d.revisions,rev]}};
+ return {r:{...base,state:tag==='READY'?'done':'more',action:summary,next,checks:[{tool:'read',id:hit.digest,match:quote,note:'Inspected '+d.file+' for '+tag.toLowerCase()}]},update:{...d,...review,stage,gap,reviewLines:tag==='GAP'?contentLines.map(lineKey):null,gapLines:tag==='GAP'?contentLines.filter(l=>l.includes(quote)).map(lineKey):null,revisions:d.revisions.includes(rev)?d.revisions:[...d.revisions,rev]}};
 }
 export function finishDesign(s,last,seen,cwd){
- if(s.design.research && !s.design.research.pages.length){
-  finish(s,null,seen);
+ const d=s.design,r=d.research;
+ // A first discovery, first readable source and first saved draft are distinct
+ // frontiers. Never refresh the allowance on another query, fetch or rewrite.
+ const frontier=!r||d.stage!=='draft'?0:d.claimed?3:r.pages.length?2:r.candidates?.length?1:0;
+ const advanced=frontier>(r?.frontier||0);
+ if(advanced){r.frontier=frontier;s.stalls=0}
+ if(r && !r.pages.length){
+  finish(s,null,seen,{repairOnly:advanced});
   s.next=researchHint(s);
   if(s.phase==='paused'&&s.stalls>=4)s.reason='Research incomplete: no readable public source was retrieved. The original specification is unchanged. Check search access, then /loop resume.';
+  return;
+ }
+ if(r&&d.stage==='draft'&&!d.claimed&&!last?.trim()){
+  finish(s,null,seen,{repairOnly:advanced});
+  s.next=`Research pages available. Read named inputs and save ${d.file} using supported findings; label remaining uncertainty.`;
+  if(s.phase==='paused'&&s.stalls>=4)s.reason='Design drafting stalled: '+s.next;
   return;
  }
  const repairing=s.design.readbackOnly;
@@ -147,7 +160,7 @@ export function finishDesign(s,last,seen,cwd){
   // One read-only correction is not another failed engineering attempt.
   const repairOnly=!repairing&&s.design.readbackOnly&&!s.design.readbackRedirected;
   if(repairOnly)s.design.readbackRedirected=true;
-  finish(s,null,seen,{repairOnly});s.next=error.message;if(s.phase==='paused'&&s.stalls>=4)s.reason='Design verification stalled: '+s.next;return;
+  finish(s,null,seen,{repairOnly:repairOnly||advanced});s.next=error.message;if(s.phase==='paused'&&s.stalls>=4)s.reason='Design verification stalled: '+s.next;return;
  }
  if(result.redirect){finish(s,null,seen,{repairOnly:true});s.next=result.redirect;return}
  const before=s.actions;finish(s,result.r,seen,{cwd,webOnly:true,verifiedTransition:!!result.update});
