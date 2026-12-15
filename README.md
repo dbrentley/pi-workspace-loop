@@ -19,7 +19,7 @@ Incomplete readback after a design edit triggers a read-only verification pass, 
 /loop design --research --from=DESIGN.md Improve the multi-card keno layout.
 ```
 
-Use a public idea only: search terms may be sent to the internet. Requires a trusted, directly exposed search MCP server with `mcp__search__search` and `mcp__search__fetch_content`, annotated read-only (DuckDuckGo-style `URL:` results). Pi searches and reads public HTTPS results, documents findings under `## Sources` and fetches cited pages again in review. Search snippets alone cannot pass. If the primary search is empty, the controller can suggest a public Bing results page for that same query through the same approved fetch tool. Mention `DuckDuckGo only` to disable that fallback. Listed paths may be abbreviated; Pi must open and verify actual sources. Discovery URLs and candidate links can survive a continuation; no search results page counts as a citation. If the provider isn't available the run pauses rather than inventing citations. No additional permission to implement, use shell commands, or access other workspace files. The server must enforce public DNS and redirect safety. Don't use this flag for confidential requests.
+Use a public idea only: search terms may be sent to the internet. Requires a trusted, directly exposed search MCP server with `mcp__search__search` and `mcp__search__fetch_content`, annotated read-only (DuckDuckGo-style `URL:` results). Pi searches and reads public HTTPS results, documents findings under `## Sources` and fetches cited pages again in review. Search snippets alone cannot pass. If the primary search is empty, the controller can suggest a public Bing results page for that same query through the same approved fetch tool. Mention `DuckDuckGo only` to disable that fallback. Listed paths may be abbreviated; Pi must open and verify actual sources. Discovery URLs and candidate links can survive a continuation; no search results page counts as a citation. Keep search listings out of `## Sources`. A saved Bing fallback link explicitly marked “Discovery listing only” is ignored, not credited or re-fetched during review. If the provider isn't available the run pauses rather than inventing citations. No additional permission to implement, use shell commands, or access other workspace files. The server must enforce public DNS and redirect safety. Don't use this flag for confidential requests.
 
 ## Example: implement a sprint ticket
 
@@ -45,7 +45,7 @@ To update, pause any active run, exit Pi and run:
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.2.2; validator: 4.2.2`. Updating doesn't resume anything. Don't load two copies of the extension.
+Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.2.3; validator: 4.2.3`. Updating doesn't resume anything. Don't load two copies of the extension.
 
 **Existing checkpoints keep their workflow.** `/loop resume` preserves the board, proof and unresolved effects of older runs. It does not convert unfinished work to success or silently drop requirements. A new workspace goal uses direct mode by default. `/loop stop` ends a run permanently; do not use it just to update.
 

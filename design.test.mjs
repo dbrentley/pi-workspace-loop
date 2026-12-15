@@ -8,6 +8,23 @@ import {newDesign,designGate,designPrompt,finishDesign,referencedSources} from '
 import {webMode} from './web.mjs';
 import {continueRun} from './commands.mjs';
 
+test('resume a saved research draft without repeating discovery; only actual sources need fresh proof',t=>{
+ const {s,dir,save,read}=setup(t);const url='https://example.org/catalog';
+ const body=doc+`## Sources\n- https://www.bing.com/search?q=game — Discovery listing only (fallback); not evidence.\n- ${url} — Catalog lists games.\n`;
+ save(body);s.design.research={words:['game'],pages:[{url,iteration:1}]};s.i=8;s.inFlight=false;
+ halt(s,'paused','Design verification stalled: Use the stage marker and a QUOTE line from the saved spec.');
+ const a=continueRun(s,'',dir);assert.match(designPrompt(a),/READBACK ONLY/);assert.doesNotMatch(designPrompt(a),/follow the controller.s exact fallback/);
+ assert.ok(designGate(a,{toolName:'edit',input:{path:a.design.file}},dir,[read(body)]));
+ finishDesign(a,'DRAFT: saved\nQUOTE: Watch the bot.',[read(body)],dir);assert.equal(a.design.stage,'review');
+ const ready='READY: behavior testable\nQUOTE: Watch the bot.';finishDesign(a,ready,[read(body)],dir);assert.notEqual(a.phase,'complete');assert.match(a.next,/example.org\/catalog/);
+ a.design.research.pages[0].iteration=a.i;finishDesign(a,ready,[read(body)],dir);assert.equal(a.phase,'complete');
+});
+test('a listing cannot stand in for findings, disguise an uninspected link or support a claim',t=>{
+ const {s,save,read,settle}=setup(t);const url='https://example.org/catalog';s.design.research={pages:[{url,iteration:1}]};
+ for(const note of ['Discovery listing only.','Discovery listing only. https://example.org/fake','Confirms exact rules.']){
+ const body=doc+`## Sources\n- https://www.bing.com/search?q=game — ${note}\n- ${url}${note.endsWith('only.')?'':' — Catalog lists games.'}\n`;save(body);settle('DRAFT: saved\nQUOTE: Watch the bot.',[read(body)]);assert.equal(s.design.stage,'draft');if(note.startsWith('Confirms'))assert.match(s.next,/remove.*listing/i);
+ }
+});
 test('Keno: a no-gap verdict with an explicit READY still needs complete independent proof',t=>{
  const {s,save,read,settle}=setup(t);save();settle('DRAFT: ready for review\nQUOTE: Watch the bot.',[read()]);
  const verdict='GAP: none — READY: inputs and scoring can be tested via AC1–AC8.\nQUOTE: Watch the bot.';

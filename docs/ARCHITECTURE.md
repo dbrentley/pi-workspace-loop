@@ -1,4 +1,6 @@
-# Workspace Loop 4.2.2 — design contract
+# Workspace Loop 4.2.3 — design contract
+
+Saved research drafts interrupted at reporting return to readback, not regeneration. Citation validation excludes a standalone Bing fallback link explicitly marked “Discovery listing only” together with its prose. Such a note cannot supply a source, findings or review evidence. Unlabelled search citations require correction; actual citations still require independent re-fetch.
 
 Research accepts singular/plural query variants, bounded fetch sizes, parse modes and region options. Up to three read-only research calls in a homogeneous batch are bound independently to their invocation IDs and arguments. An empty primary query can supply one exact Bing discovery URL for the same public terms, never an arbitrary URL or a source receipt. The same trusted MCP fetch tool must be called explicitly. Numbered results supply candidate hosts and paths from displayed breadcrumbs, not authoritative links. A separate page fetch and independent review are still required. Missing pages keep the controller in research rather than requesting a quotation from an unsaved document.
 

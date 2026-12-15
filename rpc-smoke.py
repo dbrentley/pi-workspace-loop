@@ -53,7 +53,7 @@ class Model(http.server.BaseHTTPRequestHandler):
    steps=[('write',{'path':'index.html','content':'NOT ALLOWED'}),src,('write',{'path':file,'content':spec}),read,'DRAFT: Specifying the offline match.\nQUOTE: Watch the bot offline.',src,read,'GAP: Spectators cannot tell why a purchase happened.\nQUOTE: The bot chooses a tower.',read,('write',{'path':file,'content':revised}),read,'REVISED: Added a visible reason.\nQUOTE: Show the purchase reason.',src,read,'READY: Behaviors are specified for the offline implementation.\nQUOTE: Show the purchase reason.'];step=steps[len(STEPS)]
    if CASE=='design-research':
     url='https://example.org/rules';fetch=('mcp__search__fetch_content',{'url':url})
-    spec+='## Sources\n- '+url+' — the guide explains how to show purchase reasons.\n'
+    spec+='## Sources\n- https://www.bing.com/search?q=game+official+guide — Discovery listing only (fallback).\n- '+url+' — the guide explains how to show purchase reasons.\n'
     draft='DRAFT: Complete.\nQUOTE: Watch the bot offline.'
     backup='https://www.bing.com/search?q=game+official+guide'
     steps=[('mcp__search__search',{'query':'game official guide'}),('mcp__search__fetch_content',{'url':backup}),fetch,src,('write',{'path':file,'content':spec}),('read',{'path':file,'limit':3}),draft,read,draft,src,read,fetch,'GAP: none — READY: Checked source.\nQUOTE: Watch the bot offline.']

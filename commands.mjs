@@ -170,6 +170,16 @@ export function continueRun(state, text, cwd, history) {
     s.next = s.next.replace(/^Inspect the effects of the last step BEFORE retrying\. /, '');
   if (s.needsInspection) s.reportRepair = false;
   else if (s.design?.research && !s.design.research.pages.length) s.next = researchHint(s);
+  else if (
+    !text &&
+    s.design?.research &&
+    s.design.claimed &&
+    s.design.stage === 'draft' &&
+    /^Design verification stalled: Use the stage marker/.test(reason)
+  ) {
+    s.design.readbackOnly = true;
+    s.next = `Read the saved ${s.design.file} and report DRAFT with a matching QUOTE. No new discovery needed.`;
+  }
   record(s, 'resumed', { revision: s.goalVersion || 0 });
   return s;
 }

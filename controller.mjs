@@ -100,7 +100,7 @@ import {
   searchName,
   fetchName,
 } from './research.mjs';
-const controllerVersion = '4.2.2';
+const controllerVersion = '4.2.3';
 
 export function registerLoop(pi, openStore = store) {
   let db,
