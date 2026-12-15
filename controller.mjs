@@ -78,6 +78,7 @@ import { profileReading, statusRoutes } from './workload.mjs';
 import { rememberImage } from './visual-bank.mjs';
 import {
   denyRoute,
+  routeAfter,
   noteObservation,
   noteUsage,
   flushUsage,
@@ -91,8 +92,15 @@ export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
 import { tabName, tabTool, tabLimit } from './tabs.mjs';
 import { prepareGoal, missingSources, rememberSource } from './goal.mjs';
-import { researchTool, collectResearch, annotated, searchName, fetchName } from './research.mjs';
-const controllerVersion = '4.2.1';
+import {
+  researchTool,
+  researchHint,
+  collectResearch,
+  annotated,
+  searchName,
+  fetchName,
+} from './research.mjs';
+const controllerVersion = '4.2.2';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -563,6 +571,8 @@ export function registerLoop(pi, openStore = store) {
       }
       startBatch(turn);
       turn.batchSize = 0;
+      delete turn.researchBatch;
+      delete turn.researchCalls;
       turn.batchCalls = 0;
       turn.batchMayMutate = false;
       delete turn.checkpointCall;
@@ -749,7 +759,11 @@ export function registerLoop(pi, openStore = store) {
     }
     turn.batchCalls++;
     if (s.design?.research && researchTool(e.toolName))
-      turn.researchCall = { id: e.toolCallId, name: e.toolName, args: hash(JSON.stringify(e.input)) };
+      (turn.researchCalls ??= new Map()).set(e.toolCallId, {
+        id: e.toolCallId,
+        name: e.toolName,
+        args: hash(JSON.stringify(e.input)),
+      });
     if (decision.scoped && e.toolCallId && turn.batchSize <= 1) {
       const call = browserCall(e);
       if (managedChild && call.op === 'new_page') call.args = { url: call.args.url };
@@ -877,7 +891,13 @@ export function registerLoop(pi, openStore = store) {
     if (s.design?.research && researchTool(name)) {
       if (collectResearch(s, turn, e)) {
         turn.watch.batch.observed = true;
-        if (name === fetchName) persist();
+        turn.route = routeAfter(turn.route, { kind: 'observation' });
+      }
+      if (turn.version === (s.goalVersion || 0) && !turn.inspectFirst) {
+        if (!persist()) return;
+        const hint = researchHint(s);
+        if (hint && s.design.stage !== 'review' && (name === searchName || !s.design.research.pages.length))
+          return { content: [...(e.content || []), { type: 'text', text: '[Design controller] ' + hint }] };
       }
       return;
     }
@@ -1246,6 +1266,11 @@ export function registerLoop(pi, openStore = store) {
     delete turn.schemaRepair;
     const calls = e.message.content?.filter((x) => x.type === 'toolCall') || [];
     turn.batchSize = calls.length;
+    turn.researchBatch =
+      !!s.design?.research &&
+      calls.length > 1 &&
+      calls.length <= 3 &&
+      calls.every((c) => researchTool(c.name));
     if (turn.native && calls.length === 1 && calls[0].name === checkpointName)
       turn.requestedCheckpoint = calls[0].id;
     turn.failure = failureOf(e.message);

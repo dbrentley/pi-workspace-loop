@@ -1,5 +1,5 @@
 import { startGoal } from './goal.mjs';
-import { enableResearch, researchDenied } from './research.mjs';
+import { enableResearch, researchDenied, researchHint } from './research.mjs';
 import { inheritWorkspace } from './memory.mjs';
 import { start, resume, userText } from './core.mjs';
 import { newDesign, designSources, referencedSources, restoreDesignReview } from './design.mjs';
@@ -169,6 +169,7 @@ export function continueRun(state, text, cwd, history) {
   if (!s.needsInspection)
     s.next = s.next.replace(/^Inspect the effects of the last step BEFORE retrying\. /, '');
   if (s.needsInspection) s.reportRepair = false;
+  else if (s.design?.research && !s.design.research.pages.length) s.next = researchHint(s);
   record(s, 'resumed', { revision: s.goalVersion || 0 });
   return s;
 }

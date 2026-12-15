@@ -21,7 +21,9 @@ function run() {
     fetch = call(fetchName, { url });
   const collect = (e, text, extra = {}) => {
     assert.ok(!decide(e).reason, decide(e).reason);
-    turn.researchCall = { id: e.toolCallId, name: e.toolName, args: hash(JSON.stringify(e.input)) };
+    turn.researchCalls = new Map([
+      [e.toolCallId, { id: e.toolCallId, name: e.toolName, args: hash(JSON.stringify(e.input)) }],
+    ]);
     return collectResearch(s, turn, { ...e, content: [{ type: 'text', text }], ...extra });
   };
   return { s, turn, decide, search, fetch, collect, call };
