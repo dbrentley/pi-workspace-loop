@@ -54,7 +54,9 @@ class Model(http.server.BaseHTTPRequestHandler):
    if CASE=='design-research':
     url='https://example.org/rules';fetch=('mcp__search__fetch_content',{'url':url})
     spec+='## Sources\n- '+url+' — the guide explains how to show purchase reasons.\n'
-    steps=[('mcp__search__search',{'query':'game official guide'}),fetch,src,('write',{'path':file,'content':spec}),read,'DRAFT: Complete.\nQUOTE: Watch the bot offline.',src,read,fetch,'READY: Checked source.\nQUOTE: Watch the bot offline.']
+    draft='DRAFT: Complete.\nQUOTE: Watch the bot offline.'
+    steps=[('mcp__search__search',{'query':'game official guide'}),fetch,src,('write',{'path':file,'content':spec}),('read',{'path':file,'limit':3}),draft,read,draft,src,read,fetch,'GAP: none — READY: Checked source.\nQUOTE: Watch the bot offline.']
+    if len(STEPS)==6:assert 'READBACK ONLY' in prompt
     step=steps[len(STEPS)]
    if CASE=='idea' and isinstance(step,tuple) and step[1].get('path')==file:step=(step[0],{**step[1],'path':'DESIGN.md'})
    if isinstance(step,str):STEPS.append('report');chunk({'content':step});chunk({},'stop')

@@ -2,7 +2,7 @@ import { startGoal } from './goal.mjs';
 import { enableResearch, researchDenied } from './research.mjs';
 import { inheritWorkspace } from './memory.mjs';
 import { start, resume, userText } from './core.mjs';
-import { newDesign, designSources, referencedSources } from './design.mjs';
+import { newDesign, designSources, referencedSources, restoreDesignReview } from './design.mjs';
 import { initWorkflow, resumeWorkflow } from './workflow.mjs';
 import { webMode } from './web.mjs';
 import { amendGoal, restoreIntent, retireIsolatedHold } from './steering.mjs';
@@ -104,6 +104,7 @@ export function revise(state, text, cwd, retryBlocked = false) {
       .filter((v) => !/(?:do not|don't|never|cancel|skip)\b/i.test(v))
       .join('\n');
     if (s.design) {
+      delete s.design.readbackOnly;
       if (s.design.research && researchDenied(note)) delete s.design.research;
       const required = [...s.design.sources, ...referencedSources(activeRefs)].filter(
         (file) => !s.forbiddenPaths?.includes(localPath(file, cwd)),
@@ -144,6 +145,7 @@ export function continueRun(state, text, cwd, history) {
       cwd,
     );
   restoreTrackerCascade(s, cwd, history);
+  restoreDesignReview(s);
   if (text) s = revise(s, text, cwd, true);
   else if (s.goalLoop) {
     delete s.goalLoop.last;

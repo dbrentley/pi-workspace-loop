@@ -10,6 +10,8 @@ Give Pi a goal once. It works on the actual deliverable, checks the result and r
 
 Use one command at a time. `/loop design` ends with a reviewed specification, not an implementation.
 
+Incomplete readback after a design edit triggers a read-only verification pass, not another rewrite. `/loop resume` returns older mistaken “GAP: none” revisions to independent review of the existing file. It does not approve the old verdict or enable research retroactively.
+
 **Optional public research for design** (offline by default):
 
 ```text
@@ -43,7 +45,7 @@ To update, pause any active run, exit Pi and run:
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.2.0; validator: 4.2.0`. Updating doesn't resume anything. Don't load two copies of the extension.
+Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.2.1; validator: 4.2.1`. Updating doesn't resume anything. Don't load two copies of the extension.
 
 **Existing checkpoints keep their workflow.** `/loop resume` preserves the board, proof and unresolved effects of older runs. It does not convert unfinished work to success or silently drop requirements. A new workspace goal uses direct mode by default. `/loop stop` ends a run permanently; do not use it just to update.
 

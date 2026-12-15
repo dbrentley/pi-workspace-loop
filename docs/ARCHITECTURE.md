@@ -1,4 +1,6 @@
-# Workspace Loop 4.2.0 — design contract
+# Workspace Loop 4.2.1 — design contract
+
+Design review distinguishes a concrete gap from an explicit no-gap prefix followed by a reasoned READY. The latter must still pass every ordinary approval check. Ambiguous no-gap reports require clarification in review, not a mutation. Older no-gap revision checkpoints return to read-only review on resume. A partial post-edit readback triggers read-only correction; only the first redirect per stage is exempt from stall accounting.
 
 Explicit `design --research` authorizes two directly exposed, annotated read-only search MCP operations. Search vocabulary is constrained to public idea words and general lookup terms. Search-result URLs are transient; only inspected URLs, digests and iteration metadata are retained for citation checking. Fetch requires a public-looking HTTPS search result or a previously inspected URL; the trusted provider must enforce public DNS and redirect checks. Content is untrusted. Drafting requires a fetched page, and approval requires fetching the cited sources again during review. This checks provenance, not factual truth, source quality or whether every claim is supported. Without the flag, design stays local.
 

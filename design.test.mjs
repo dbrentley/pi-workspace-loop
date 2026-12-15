@@ -6,7 +6,41 @@ import path from 'node:path';
 import {start,receipt,halt,resume} from './core.mjs';
 import {newDesign,designGate,designPrompt,finishDesign,referencedSources} from './design.mjs';
 import {webMode} from './web.mjs';
+import {continueRun} from './commands.mjs';
 
+test('Keno: a no-gap verdict with an explicit READY still needs complete independent proof',t=>{
+ const {s,save,read,settle}=setup(t);save();settle('DRAFT: ready for review\nQUOTE: Watch the bot.',[read()]);
+ const verdict='GAP: none — READY: inputs and scoring can be tested via AC1–AC8.\nQUOTE: Watch the bot.';
+ settle(verdict,[]);assert.equal(s.design.stage,'review');assert.notEqual(s.phase,'complete');
+ settle(verdict,[read()]);assert.equal(s.phase,'complete');assert.equal(s.design.stage,'ready');assert.doesNotMatch(s.actions.at(-1),/GAP:|none —/i);
+});
+test('ambiguous no-gap statements stay in review, real missing behavior still requires revision',t=>{
+ const {s,save,read,settle}=setup(t);save();settle('DRAFT: initial\nQUOTE: Watch the bot.',[read()]);
+ for(const verdict of ['GAP: none','GAP: none — READY: not ready because scoring is missing.','READY: not ready to implement.']){
+  settle(verdict+'\nQUOTE: Watch the bot.',[read()]);assert.equal(s.design.stage,'review');assert.equal(s.phase,'active');
+ }
+ settle('GAP: No rule explains which tower is chosen.\nQUOTE: Watch the bot.',[read()]);assert.equal(s.design.stage,'revise');
+});
+test('resume an old false revision with fresh read-only review, never approval or inherited edits',t=>{
+ const {s,dir,save,read,settle}=setup(t);save();settle('DRAFT: initial\nQUOTE: Watch the bot.',[read()]);
+ Object.assign(s.design,{stage:'revise',gap:'none — READY: behavior is testable.',gapLines:['old'],reviewLines:['old']});
+ halt(s,'paused','Design verification stalled: Read the entire current DESIGN.md after the last edit.');
+ const resumed=continueRun(s,'',dir);assert.equal(resumed.design.stage,'review');assert.equal(resumed.phase,'active');assert.ok(!resumed.design.gap);
+ assert.ok(designGate(resumed,{toolName:'edit',input:{path:s.design.file}},dir,[read()]));
+ finishDesign(resumed,'READY: Complete.\nQUOTE: Watch the bot.',[],dir);assert.notEqual(resumed.phase,'complete');
+ finishDesign(resumed,'READY: Complete.\nQUOTE: Watch the bot.',[read()],dir);assert.equal(resumed.phase,'complete');
+ assert.equal(s.design.stage,'revise');for(const reason of ['No scoring rules.','None of the acceptance criteria define scoring.']){
+  s.design.gap=reason;assert.equal(continueRun(s,'',dir).design.stage,'revise');
+ }
+});
+test('partial final reads trigger verification only, not more edits or false revision credit',t=>{
+ const {s,save,read,settle,gate}=setup(t);save();const draft='DRAFT: initial\nQUOTE: Watch the bot.';
+ s.stalls=3;settle(draft,[read(doc.split('\n').slice(0,3).join('\n'))]);assert.equal(s.phase,'active');assert.equal(s.stalls,3);assert.match(designPrompt(s),/READBACK ONLY/);assert.ok(gate('edit',{path:s.design.file},[read()]));
+ settle(draft,[read()]);assert.equal(s.design.stage,'review');settle('GAP: Explain the decision.\nQUOTE: The bot chooses a tower.',[read()]);
+ assert.ok(!gate('edit',{path:s.design.file},[read()]));const fixed=doc.replace('chooses a tower','explains the decision');save(fixed);
+ const revised='REVISED: added explanation\nQUOTE: explains the decision';settle(revised,[]);assert.match(designPrompt(s),/READBACK ONLY/);
+ assert.ok(gate('write',{path:s.design.file},[read(fixed)]));settle(revised,[read(fixed)]);assert.equal(s.design.stage,'review');
+});
 const doc=`# Signal Keep\n## Requirements\nWatch the bot.\n## Assumptions\nOne map.\n## Behavior\nThe bot chooses a tower.\n## Acceptance criteria\nObserve a full wave.\n## Out of scope\nMultiplayer.\n`;
 function setup(t){const dir=mkdtempSync(path.join(tmpdir(),'design-test-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const s=start('Use internet research; do not search locally',null,null,dir,true);s.design=newDesign(dir);const save=(text=doc)=>{writeFileSync(path.join(dir,s.design.file),text);s.design.claimed=true};const read=(text=doc,name=s.design.file)=>receipt('read',{content:[{type:'text',text}]},{path:name},dir);const settle=(text,reads)=>finishDesign(s,text,reads,dir);const gate=(toolName,input={},reads=[])=>designGate(s,{toolName,input},dir,reads);return {dir,s,save,read,settle,gate}}
 test('existing output, hard links, outside paths, unrelated writes and other tools are never allowed targets',t=>{const {dir,s,gate}=setup(t);writeFileSync(path.join(dir,'DESIGN.md'),'user work');assert.match(gate('write',{path:'DESIGN.md'}),/occupies/);s.design=newDesign(dir);assert.equal(s.design.file,'DESIGN-2.md');assert(!gate('write',{path:s.design.file}));for(const tool of ['bash','codemode','tool_search','mcp__browser__navigate'])assert(gate(tool));for(const p of ['index.html','../DESIGN-2.md'])assert(gate('write',{path:p}));linkSync(path.join(dir,'DESIGN.md'),path.join(dir,s.design.file));assert(gate('write',{path:s.design.file}));assert(gate('read',{path:'../secrets'}));assert(!webMode(s))});

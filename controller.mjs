@@ -92,7 +92,7 @@ export { parseReport } from './recovery.mjs';
 import { tabName, tabTool, tabLimit } from './tabs.mjs';
 import { prepareGoal, missingSources, rememberSource } from './goal.mjs';
 import { researchTool, collectResearch, annotated, searchName, fetchName } from './research.mjs';
-const controllerVersion = '4.2.0';
+const controllerVersion = '4.2.1';
 
 export function registerLoop(pi, openStore = store) {
   let db,
