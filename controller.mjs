@@ -91,7 +91,8 @@ export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
 import { tabName, tabTool, tabLimit } from './tabs.mjs';
 import { prepareGoal, missingSources, rememberSource } from './goal.mjs';
-const controllerVersion = '4.1.0';
+import { researchTool, collectResearch, annotated, searchName, fetchName } from './research.mjs';
+const controllerVersion = '4.2.0';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -334,6 +335,20 @@ export function registerLoop(pi, openStore = store) {
       if (turn.reviewSubject) turn.watch.ui = true;
       const task = s.workflow?.tasks.find((t) => t.id === turn.task);
       const chrome = pi.getAllTools?.().map((v) => v.name) || [];
+      if (
+        s.design?.research &&
+        !inspectFirst &&
+        ![searchName, fetchName].every(
+          (name) =>
+            pi.getAllTools().some((t) => t.name === name && annotated(t.annotations)) &&
+            pi.getActiveTools().includes(name),
+        )
+      ) {
+        return end(
+          'paused',
+          'Design research needs direct, read-only mcp__search__search and mcp__search__fetch_content. Enable the trusted search MCP provider, then /loop resume.',
+        );
+      }
       const managed =
         !s.design &&
         !s.reportRepair &&
@@ -733,6 +748,8 @@ export function registerLoop(pi, openStore = store) {
       };
     }
     turn.batchCalls++;
+    if (s.design?.research && researchTool(e.toolName))
+      turn.researchCall = { id: e.toolCallId, name: e.toolName, args: hash(JSON.stringify(e.input)) };
     if (decision.scoped && e.toolCallId && turn.batchSize <= 1) {
       const call = browserCall(e);
       if (managedChild && call.op === 'new_page') call.args = { url: call.args.url };
@@ -857,6 +874,13 @@ export function registerLoop(pi, openStore = store) {
       name === tabName
     )
       return;
+    if (s.design?.research && researchTool(name)) {
+      if (collectResearch(s, turn, e)) {
+        turn.watch.batch.observed = true;
+        if (name === fetchName) persist();
+      }
+      return;
+    }
     if (turn.tabChild?.parent && turn.tabChild.parent === e.parentToolCallId && name === turn.tabChild.name) {
       if (local?.op === 'list_pages') return;
       if (local?.op === 'new_page') local.args = { url: input.url };
@@ -1306,7 +1330,7 @@ export function registerLoop(pi, openStore = store) {
   });
   pi.registerCommand('loop', {
     description:
-      'start [--web-only|--board] [--iterations=N] [--minutes=M] GOAL | design [--from=FILE] IDEA | status | results | history | pause | resume [--until-done] [clarification] | stop',
+      'start [--web-only|--board] [--iterations=N] [--minutes=M] GOAL | design [--research] [--from=FILE] IDEA | status | results | history | pause | resume [--until-done] [clarification] | stop',
     handler: async (args, c) => {
       ctx = c;
       const [, cmd = '', text = ''] = args.trim().match(/^(\S+)(?:\s+([\s\S]*))?$/) || [];

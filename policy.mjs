@@ -4,6 +4,7 @@ import { consequential } from './core.mjs';
 import { duplicate, localPath } from './verification.mjs';
 import { webMode, webAllowed } from './web.mjs';
 import { designGate } from './design.mjs';
+import { researchGate, researchTool } from './research.mjs';
 import { flowGate, inspectAllowed } from './workflow.mjs';
 import { isolateTest, searchOnly } from './heal.mjs';
 import { invocation } from './execution.mjs';
@@ -182,7 +183,8 @@ export function policy(s, e, ctx, turn, tools, managedChild = false) {
       );
   }
   if (s.design) {
-    const reason = designGate(s, e, cwd, seen);
+    const reason =
+      s.design.research && researchTool(name) ? researchGate(s, e, turn, known) : designGate(s, e, cwd, seen);
     if (reason) return block(reason);
     if (turn.batchMayMutate || (['edit', 'write'].includes(name) && turn.batchCalls))
       return block('Design mutations must run alone; issue a separate read afterwards.');

@@ -1,4 +1,5 @@
 import { startGoal } from './goal.mjs';
+import { enableResearch, researchDenied } from './research.mjs';
 import { inheritWorkspace } from './memory.mjs';
 import { start, resume, userText } from './core.mjs';
 import { newDesign, designSources, referencedSources } from './design.mjs';
@@ -31,12 +32,18 @@ export function checkpointView(s) {
 }
 
 export function begin(cmd, text, cwd, rev, previous) {
-  let board = false;
+  let board = false,
+    research = false;
   let n = null,
     m = null,
     webOnly = false;
   const sources = [];
   while (text.startsWith('--')) {
+    if (cmd === 'design' && /^--research(?:\s|$)/.test(text)) {
+      research = true;
+      text = text.slice(10).trimStart();
+      continue;
+    }
     if (cmd === 'start' && /^--board(?:\s|$)/.test(text)) {
       board = true;
       text = text.slice(7).trimStart();
@@ -49,7 +56,7 @@ export function begin(cmd, text, cwd, rev, previous) {
       continue;
     }
     if (/^--web-only(?:\s|$)/.test(text)) {
-      if (cmd === 'design') throw Error('Design mode uses workspace sources, not --web-only.');
+      if (cmd === 'design') throw Error('Use /loop design --research for public research, not --web-only.');
       webOnly = true;
       text = text.replace(/^--web-only\s*/, '');
       continue;
@@ -60,7 +67,7 @@ export function begin(cmd, text, cwd, rev, previous) {
     if (a[1] === 'iterations') n = Number(a[2]);
     else m = Number(a[2]);
   }
-  if (cmd === 'design' && !text.trim()) throw Error('Usage: /loop design [--from=FILE] <idea>');
+  if (cmd === 'design' && !text.trim()) throw Error('Usage: /loop design [--research] [--from=FILE] <idea>');
   const next = {
     ...start(text, n, m, cwd, cmd === 'design' || webOnly || webMode({ goal: text })),
     webOnly,
@@ -68,6 +75,7 @@ export function begin(cmd, text, cwd, rev, previous) {
   };
   if (cmd === 'design') {
     next.design = newDesign(cwd, [...sources, ...referencedSources(text)]);
+    if (research) enableResearch(next);
     next.next = 'Draft the specification, not the implementation.';
   } else if (board || webMode(next) || !startGoal(next, cwd, sources))
     next.workflow = initWorkflow(next, cwd, sources);
@@ -96,6 +104,7 @@ export function revise(state, text, cwd, retryBlocked = false) {
       .filter((v) => !/(?:do not|don't|never|cancel|skip)\b/i.test(v))
       .join('\n');
     if (s.design) {
+      if (s.design.research && researchDenied(note)) delete s.design.research;
       const required = [...s.design.sources, ...referencedSources(activeRefs)].filter(
         (file) => !s.forbiddenPaths?.includes(localPath(file, cwd)),
       );

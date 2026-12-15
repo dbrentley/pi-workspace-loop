@@ -1,4 +1,6 @@
-# Workspace Loop 4.1.0 — design contract
+# Workspace Loop 4.2.0 — design contract
+
+Explicit `design --research` authorizes two directly exposed, annotated read-only search MCP operations. Search vocabulary is constrained to public idea words and general lookup terms. Search-result URLs are transient; only inspected URLs, digests and iteration metadata are retained for citation checking. Fetch requires a public-looking HTTPS search result or a previously inspected URL; the trusted provider must enforce public DNS and redirect checks. Content is untrusted. Drafting requires a fetched page, and approval requires fetching the cited sources again during review. This checks provenance, not factual truth, source quality or whether every claim is supported. Without the flag, design stays local.
 
 `memory.mjs` separates a per-run, observed file history (last 64 paths) from a workspace navigation map (up to 16 files, at most six suggested per dispatch). Only a completed direct run contributes new map entries; earlier entries must still match their recorded SHA-256. Hints are execution-only; they are not injected into review, counted as read coverage or treated as authority. Maps contain relative paths, version hashes, file roles and declaration names, never prior goals, commands, code bodies or review prose. Declaration indexing is heuristic and skips files over 1 MiB. No sidecar files are created.
 
