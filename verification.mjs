@@ -7,6 +7,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { localPath, executions } from './execution.mjs';
 import { current, covers, refreshEvidence, version } from './evidence.mjs';
 import { record, hash } from './ledger.mjs';
+import { rememberBefore, rememberChange } from './memory.mjs';
 export { localPath, executions };
 const atom = '(?:[\\w./-]+\\.[a-zA-Z0-9]+|[A-Z][A-Z0-9_]{1,})';
 const subject = `[\x60]?(${atom})[\x60]?`;
@@ -145,7 +146,7 @@ export function checkResult(e) {
     return { ...e, isError: true, details: { ...e.details, exitCode: masked ? 124 : status } };
   return e;
 }
-export function opaqueResult(s, e, confined = false) {
+export function opaqueResult(s, e, confined = false, cwd) {
   const key = callKey(e.toolCallId),
     j = s.pendingEffects;
   if (!key || !j) return false;
@@ -186,6 +187,7 @@ export function opaqueResult(s, e, confined = false) {
         op.launcherMissing = true;
     }
   }
+  if (op.path && s.goalLoop) rememberChange(s, op, e, cwd);
   record(s, 'result', { id: key, result: op.result, isolated: !!confined });
   return true;
 }
@@ -227,6 +229,7 @@ export function journal(s, name, input, cwd, previous = [], callId, guard = {}) 
     if (typeof expected === 'string') j.expected[key] = fingerprint(expected);
     else delete j.expected[key];
     Object.assign(op, { path: p, before: beforeImage(p, cwd) });
+    if (s.goalLoop) rememberBefore(op, cwd);
     (j.files ??= []).push(op);
   } else {
     j.opaque = true;

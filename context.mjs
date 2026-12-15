@@ -89,7 +89,7 @@ function compactSnapshots(group, pages, remember) {
   if (group.length !== 2 || !Array.isArray(group[0].content)) return group;
   const [assistant, m] = group;
   if (
-    !/^mcp__chrome(?:_devtools)?__take_snapshot$/.test(m.toolName) ||
+    !(m.toolName === 'loop_tabs' || /^mcp__chrome(?:_devtools)?__take_snapshot$/.test(m.toolName)) ||
     m.isError ||
     !Array.isArray(m.content) ||
     m.content.some((x) => x.type !== 'text')
@@ -100,7 +100,7 @@ function compactSnapshots(group, pages, remember) {
   );
   if (!Number.isSafeInteger(call?.arguments?.pageId)) return group;
   const body = m.content.map((c) => c.text).join('\n');
-  if (body.length < 800) return group;
+  if (body.length < 800 || (m.toolName === 'loop_tabs' && !/^Current snapshot:$/m.test(body))) return group;
   const key = m.toolName + ':' + call.arguments.pageId;
   const lines = body.split('\n');
   const normalize = (line) => line.replace(/^(\s*uid=)\d+_\d+\s+/, '$1 ');

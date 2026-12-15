@@ -106,7 +106,11 @@ class Model(http.server.BaseHTTPRequestHandler):
             review=[source,read,'Confirmed July against the source.\nVERIFIED']
             work=[source,write,read,ready]
             assert 'Loop receipt ' not in str(msgs) and 'loop_checkpoint' not in {t['function']['name'] for t in request.get('tools', [])}
-            if case=='direct_tabs':
+            if getattr(server,'followup',False):
+                if count==0:
+                    server.memory[stage]=('Workspace history, unchanged files' in str(msgs), 'calendar.txt' in str(msgs), 'Calendar saved and checked.' in str(msgs),bool(s['workflow']['tasks'][0]['proof']))
+                steps=[read,'Read July.\n'+('READY' if stage=='execute' else 'VERIFIED')]
+            elif case=='direct_tabs':
                 opening=('loop_tabs',{'url':(server.root/'workspace/index.html').as_uri()})
                 snapshot=('codemode',{'code':'return await tools.mcp__chrome__take_snapshot({"pageId":5});'})
                 scratch='.loop-tmp/check.txt'
@@ -448,6 +452,7 @@ def run(case):
                         assert len(handoffs)==1 and handoffs[0]['display'] and response['data']['messages'][-1]==handoffs[0], (case,len(handoffs))
                         msg=handoffs[0]['content']
                         assert 'Work performed' in msg and 'Final review' in msg and '/loop results' in msg
+                        assert 'Created calendar.txt ('+('2 operations' if case=='direct_fix' else '1 operation') in msg, msg
                         if case=='direct_tabs':
                             ops=(project/'observed.log').read_text().splitlines()
                             assert 'Capture: final view.png' in msg and 'final%20view.png' in msg and not (project/'.loop-tmp/check.txt').exists() and any(k=='scratch-removed' for k,_ in log) and server.guided and ops==['new_page','list_pages','take_snapshot','list_pages','click','list_pages','take_snapshot','take_snapshot','take_screenshot','list_pages','close_page','new_page','list_pages','take_snapshot','list_pages','click','list_pages','take_snapshot','list_pages','close_page'],(msg,server.trace,ops)
@@ -455,6 +460,14 @@ def run(case):
                         assert s['phase']=='complete' and calendar.read_text()=='July' and s['i']=={'direct_tabs':2,'direct':2,'direct_partial':3,'direct_fix':4}[case], (msg,s['next'],server.trace)
                         assert sum(k=='review-passed' for k,_ in log)==1 and s['finalResult']['proof']
                         assert 'Calendar saved and checked.' in msg and 'Confirmed July against the source.' in msg and 'file:' in msg and '/calendar.txt' in msg and 'Receipts:' not in msg, msg
+                        if case=='direct':
+                            server.followup,server.counts,server.memory=True,{},{}
+                            pi.stdin.write(json.dumps({'type':'prompt','message':'/loop start Inspect the existing calendar and report its month.'})+'\n')
+                            pi.stdin.flush()
+                            while time.monotonic()<deadline:
+                                notice=events.get(timeout=10).get('message')
+                                if isinstance(notice,str) and notice.startswith(('complete:', 'paused:')):break
+                            assert notice.startswith('complete:') and server.memory['execute']==(True,True,False,False) and not server.memory['audit'][0],(notice,server.memory)
                 elif case in ('mixed', 'workspace'):
                     assert s['phase'] == 'complete' and calendar.read_text() == 'July', (msg, server.trace)
                     assert sum(k == 'verified' for k, _ in log) == 1

@@ -265,6 +265,21 @@ export function guidance(s, turn) {
   if (!turn || turn.proposal || turn.version !== (s.goalVersion || 0)) return;
   const { stats, timeout, staleEdit, batch } = turn.watch;
   const hints = [];
+  if (s.goalLoop && turn.task && !turn.inspectFirst && !turn.investigating) {
+    const edits = s.goalLoop.changes
+      ?.filter((v) => v.iteration === s.i && !s.forbiddenPaths?.includes(v.file))
+      .slice(-3);
+    if (edits?.length)
+      hints.push(
+        'File changes observed this turn (history, not proof): ' +
+          JSON.stringify(edits.map((v) => [v.file, v.names])).slice(0, 550) +
+          '. Include them in the whole-run summary.',
+      );
+  }
+  if (s.goalLoop && turn.repeatedReads && !turn.inspectFirst && !turn.cutout)
+    hints.push(
+      'This read duplicates a current observation. Use the existing result or target only a missing range.',
+    );
   if (
     turn.audit &&
     !turn.cutout &&

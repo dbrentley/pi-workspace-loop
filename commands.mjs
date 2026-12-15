@@ -1,4 +1,5 @@
 import { startGoal } from './goal.mjs';
+import { inheritWorkspace } from './memory.mjs';
 import { start, resume, userText } from './core.mjs';
 import { newDesign, designSources, referencedSources } from './design.mjs';
 import { initWorkflow, resumeWorkflow } from './workflow.mjs';
@@ -29,7 +30,7 @@ export function checkpointView(s) {
   return s;
 }
 
-export function begin(cmd, text, cwd, rev) {
+export function begin(cmd, text, cwd, rev, previous) {
   let board = false;
   let n = null,
     m = null,
@@ -70,6 +71,7 @@ export function begin(cmd, text, cwd, rev) {
     next.next = 'Draft the specification, not the implementation.';
   } else if (board || webMode(next) || !startGoal(next, cwd, sources))
     next.workflow = initWorkflow(next, cwd, sources);
+  inheritWorkspace(next, previous, cwd);
   return next;
 }
 // Validate revisions against a copy. A bad source or invalid flag cannot partially

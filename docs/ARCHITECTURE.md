@@ -1,4 +1,8 @@
-# Workspace Loop 4.0.5 — design contract
+# Workspace Loop 4.1.0 — design contract
+
+`memory.mjs` separates a per-run, observed file history (last 64 paths) from a workspace navigation map (up to 16 files, at most six suggested per dispatch). Only a completed direct run contributes new map entries; earlier entries must still match their recorded SHA-256. Hints are execution-only; they are not injected into review, counted as read coverage or treated as authority. Maps contain relative paths, version hashes, file roles and declaration names, never prior goals, commands, code bodies or review prose. Declaration indexing is heuristic and skips files over 1 MiB. No sidecar files are created.
+
+For tracked edits, the intent already binds the preimage. A matching successful result records the observed postimage and nearby changed declaration regions. The journal keeps no source text. A discontinuity is not attributed to the agent. These observations cannot establish goal completion. Direct continuation exposes current read coverage, and projected managed Chrome snapshots compact repeated UID rows while retaining action results and changed labels.
 
 After direct completion is persisted, the controller posts a display-only `loop-result` custom message without triggering another turn. The context hook excludes this message from model input. The first implementation overview retained across review repairs is historical, not evidence, and is never handed to the independent reviewer. Chat links describe completion time; `/loop results` checks versions again.
 

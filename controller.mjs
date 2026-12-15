@@ -91,7 +91,7 @@ export { parseReport } from './recovery.mjs';
 // Keep independent labels: Pi reloads can retain an older imported validator.
 import { tabName, tabTool, tabLimit } from './tabs.mjs';
 import { prepareGoal, missingSources, rememberSource } from './goal.mjs';
-const controllerVersion = '4.0.5';
+const controllerVersion = '4.1.0';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -723,7 +723,7 @@ export function registerLoop(pi, openStore = store) {
     if (tabOp?.op === 'new_page' && !managedChild && !unmanaged.has(e.parentToolCallId))
       unmanaged.add(e.toolCallId || randomUUID());
     if (decision.discovery) return;
-    const repeated = turn.task && !turn.inspectFirst && repeatedRead(turn, e, ctx.cwd);
+    const repeated = (turn.task || turn.audit) && !turn.inspectFirst && repeatedRead(turn, e, ctx.cwd);
     if (repeated) {
       turn.cutout = 'reads';
       return {
@@ -938,7 +938,12 @@ export function registerLoop(pi, openStore = store) {
     // Observe even mixed batches and failures, before any receipt-only early return.
     if (e.isError && e.parentToolCallId && turn.scoped?.child === e.toolCallId) turn.scoped.failed = true;
     noteClick(s, active || turn.reviewSubject, turn, e, local);
-    const recorded = opaqueResult(s, e, confined);
+    const recorded = opaqueResult(
+      s,
+      e,
+      confined,
+      turn.version === (s.goalVersion || 0) ? ctx.cwd : undefined,
+    );
     if (
       recorded &&
       turn.lookup &&
@@ -1363,7 +1368,7 @@ export function registerLoop(pi, openStore = store) {
         } else {
           if (s && ['active', 'paused'].includes(s.phase))
             throw Error('Stop or resume the existing run first.');
-          s = begin(cmd, text, c.cwd, s?.rev || 0);
+          s = begin(cmd, text, c.cwd, s?.rev || 0, s);
           pages.clear();
           localPages.clear();
           interactions.clear();

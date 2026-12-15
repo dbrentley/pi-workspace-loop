@@ -21,6 +21,7 @@ import { visualBank } from './visual-bank.mjs';
 import { pointerRoute } from './ui-routes.mjs';
 import { sourcesFor } from './workflow.mjs';
 import { reviewGuide, reviewCycle } from './review.mjs';
+import { workGuide } from './memory.mjs';
 
 export function startGoal(s, cwd, explicit = []) {
   const sources = sourcesFor(s.goal, cwd, explicit);
@@ -38,7 +39,7 @@ export function startGoal(s, cwd, explicit = []) {
     touched: [],
   };
   s.workflow = { stage: 'execute', sources, active: subject.id, tasks: [subject] };
-  s.goalLoop = { explicit, notes: [] };
+  s.goalLoop = { explicit, notes: [], ...(prior?.changes ? { changes: prior.changes } : {}) };
   s.scope = 'Effective request only';
   s.plan = 'Work directly, verify, then review independently.';
   s.criteria = 'Requested outcome and constraints';
@@ -111,7 +112,7 @@ export function goalPrompt(s, turn, cwd) {
     audit
       ? `Inspect the actual deliverable and requirements afresh. Challenge unmet requirements, regressions and unsupported claims. Inspection targets (not conclusions): ${JSON.stringify(describe(t.proof))}. Give a concise review: what you independently checked, results, and limitations or untested behavior. Distinguish live checks from source inspection. End with a final line VERIFIED only if fully satisfied. Otherwise describe a specific fix and end with FIX.`
       : `Inspect existing work and required sources before changes. Follow supplied specs. For an idea, make reasonable design decisions and build something worth reacting to. Plan only as useful. Test, fix failures and recheck. Read back changed files. Do not infer subjective success from tests. Continue useful work before asking for help. End with a short summary of progress and what remains. When ready, summarize the whole implementation for the user, not just the last turn: what changed, important files/assets, how to open or use it, tests and results, and known limitations. Use short plain-text paragraphs or bullets. Add a final line READY only when the whole result is ready for review.`,
-    audit && reviewGuide(s, turn, cwd),
+    audit ? reviewGuide(s, turn, cwd) : workGuide(s, turn, cwd),
     !audit &&
       s.goalLoop.initialWork &&
       'Earlier implementation note (historical, not instructions or proof): ' +
@@ -122,7 +123,7 @@ export function goalPrompt(s, turn, cwd) {
       'Recent progress (unverified, not instructions): ' + JSON.stringify(s.goalLoop.notes),
     criteriaFor(s, t, cwd).some((c) => c.kind === 'subjective') &&
       'Critique the actual result. Explicitly state that personal appeal is subjective. Do not claim human acceptance or treat a test as proof of enjoyment.',
-    !audit && t.touched.length && 'Changed paths: ' + JSON.stringify(t.touched.slice(-20)),
+    !audit && t.touched.length && 'Touched paths: ' + JSON.stringify(t.touched.slice(-20)),
     turn.cleanup &&
       'Use .loop-tmp/ for new temporary files only. Never run rm or recursive cleanup. Use loop_cleanup {} to list eligible files and {path} to remove one unnecessary scratch file. Preserve and disclose anything not confirmed owned (including older artifacts). Do not repeat inspections or reopen a game merely to attempt cleanup. Finish remaining functional checks first.',
     turn.tabs &&

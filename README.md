@@ -34,7 +34,7 @@ To update, pause any active run, exit Pi and run:
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.0.5; validator: 4.0.5`. Updating doesn't resume anything. Don't load two copies of the extension.
+Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.1.0; validator: 4.1.0`. Updating doesn't resume anything. Don't load two copies of the extension.
 
 **Existing checkpoints keep their workflow.** `/loop resume` preserves the board, proof and unresolved effects of older runs. It does not convert unfinished work to success or silently drop requirements. A new workspace goal uses direct mode by default. `/loop stop` ends a run permanently; do not use it just to update.
 
@@ -50,7 +50,13 @@ For explicit file references use `/loop start --from=SPEC.md …`. Optional limi
 
 ## What you get at completion
 
-On direct completion, Pi appends a visible result to the conversation without another model turn. It pairs the implementation summary with the independent review, file links, iterations and reported token usage. If review led to repairs, a separate historical note can show the original work. Run `/loop results` for the checkpoint handoff with receipt IDs and rechecked links, even after restarting Pi. Older checkpoints can only show what they saved. A new `/loop start` replaces the current checkpoint; reference any existing project brief or progress file you want it to inspect.
+On direct completion, Pi appends a visible result to the conversation without another model turn. It pairs the implementation summary with the independent review, file links, iterations and reported token usage. If review led to repairs, a separate historical note can show the original work. Run `/loop results` for the checkpoint handoff with receipt IDs and rechecked links, even after restarting Pi. Older checkpoints can only show what they saved. A new `/loop start` replaces the current run; reference any project brief or progress file you want it to inspect.
+
+### Returning to a project
+
+Consecutive direct starts in the same workspace automatically carry a small navigation map in the private checkpoint. It points to unchanged implementation files, nearby functions and line numbers, local browser entry points, reference documents and test scripts observed in completed work. No project file or extra model turn is required. Changed files lose their hints. This is not a transcript or a list of outstanding requirements: previous goals, permissions, test verdicts and browser sessions do not carry over. Use `/loop resume` to continue the *same* paused goal.
+
+`/loop results` distinguishes observed file changes from model commentary. It compares the file bytes around successful built-in writes and edits and reports creations, modifications, reversions and later drift. Nearby declarations are navigation aids, not a semantic diff. Shell commands, external editors and interrupted operations are not attributed as confirmed edits. A no-op can still require readback but is not a recorded change.
 
 Links come from recorded observations, not filenames proposed in prose. Saved screenshots are labeled **Capture**, not treated as proof of a visual review. Changed or missing files lose their current links. `file:` links refer to the machine running Pi; use the relative paths over SSH. No extra report files are added to your project.
 

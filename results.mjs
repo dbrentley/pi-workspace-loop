@@ -7,6 +7,7 @@ import { legacyQuestion } from './scope.mjs';
 import { unsupportedStatus } from './workload.mjs';
 import { nextTask, blockedRoots, rootMessage } from './scheduling.mjs';
 import { profileLine } from './workload.mjs';
+import { changeLines } from './memory.mjs';
 const line = (s) =>
   String(s || '')
     .replace(/[\x00-\x1f\x7f]/g, ' ')
@@ -144,10 +145,14 @@ export function goalCard(s, cwd, full = false, includeReceipts = full) {
   const title =
     (historical(s, cwd) ? 'Historical completion — evidence changed: ' : 'complete: ') +
     excerpt(line(s.goal), full ? Infinity : 160);
+  const changes = changeLines(s, cwd, full ? 64 : 4);
   const work = tasks
     .map((t) => t.summary || t.outcome)
     .filter(Boolean)
     .join('\n');
+  const conflict =
+    changes.some((l) => /^(Created|Modified) /.test(l)) &&
+    /\bno (?:code |file )?changes? (?:were |was )?(?:needed or made|made)\b/i.test(work);
   const review = s.finalResult?.summary || s.actions?.at(-1);
   const links = handoffLinks(s, tasks, proof, cwd, full);
   // Older boards can have accepted path observations without a version.
@@ -185,6 +190,9 @@ export function goalCard(s, cwd, full = false, includeReceipts = full) {
       s.goalLoop?.initialWork &&
       !work.includes(s.goalLoop.initialWork) &&
       heading('Earlier implementation (before review fixes; not final proof)') + s.goalLoop.initialWork,
+    changes.length && heading('Observed file changes') + changes.map((l) => '- ' + l).join('\n'),
+    conflict &&
+      'Correction: this run changed files. A no-change statement in the implementation notes does not describe the whole run.',
     work && work !== review && heading('Work performed') + excerpt(work, full ? Infinity : 640),
     links.length &&
       heading('Files and links') +
@@ -216,6 +224,7 @@ export function resultsText(s, cwd) {
     return [
       s.phase + ': ' + s.goal,
       activityLine(s),
+      ...changeLines(s, cwd),
       ...s.goalLoop.notes,
       proofCard(
         'Observations (not goal completion)',
