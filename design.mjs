@@ -4,6 +4,7 @@ import path from 'node:path';
 import {clean, finish, hash} from './core.mjs';
 import {localPath} from './verification.mjs';
 import {checkCitations,researchPrompt,researchHint} from './research.mjs';
+import {broadenDraft} from './investigation.mjs';
 
 const sections=['Requirements','Assumptions','Behavior','Acceptance criteria','Out of scope'];
 const normalize=s=>s.replace(/\r\n/g,'\n');
@@ -113,7 +114,7 @@ function decision(s,last,seen,cwd){
  }
  delete d.readbackOnly;
  if(d.stage==='review')for(const source of d.sources){if(!readback(cwd,source,seen))throw Error('Review the current input spec too: '+source)}
- if(tag!=='GAP')checkCitations(s,current.body);
+ const cited=tag!=='GAP'?checkCitations(s,current.body):undefined;
  const missing=missingSections(current.body);if(missing.length&&tag!=='GAP')throw Error('Missing nonempty Markdown sections: '+missing.join(', '));
  if(!current.body.includes(quote)&&/^(?:".*"|'[^']*'|`[^`]*`)$/.test(quote))quote=quote.slice(1,-1);
  const hit=current.reads.find(v=>v.body.includes(quote));if(quote.length<3||!current.body.includes(quote)||!hit)throw Error('QUOTE must match the current spec and a successful read this iteration.');
@@ -128,6 +129,7 @@ function decision(s,last,seen,cwd){
   const removedGap=d.gapLines?.length&&d.gapLines.every(key=>!now.has(key));
   if(!changedQuote&&!removedGap)throw Error('Cite a changed behavior or acceptance line resolving the gap, or remove the conflicting passage.');
  }
+ const redirect=broadenDraft(s,cited);if(redirect)return {redirect};
  const stage=tag==='GAP'?'revise':tag==='READY'?'ready':'review';
  const gap=tag==='GAP'?summary:tag==='READY'?null:d.gap;
  const next=tag==='GAP'?summary:tag==='READY'?`Design ready: ${d.file}. Implementation was not started. If approved: /loop start Build the product described in ${d.file}`:`Independently review ${d.file} against the original idea and constraints.`;
@@ -147,6 +149,7 @@ export function finishDesign(s,last,seen,cwd){
   if(repairOnly)s.design.readbackRedirected=true;
   finish(s,null,seen,{repairOnly});s.next=error.message;if(s.phase==='paused'&&s.stalls>=4)s.reason='Design verification stalled: '+s.next;return;
  }
+ if(result.redirect){finish(s,null,seen,{repairOnly:true});s.next=result.redirect;return}
  const before=s.actions;finish(s,result.r,seen,{cwd,webOnly:true,verifiedTransition:!!result.update});
  if(result.update&&s.actions!==before&&(result.update.stage!=='ready'||s.phase==='complete')){s.design=result.update;delete s.design.readbackRedirected;s.stalls=0}
 }

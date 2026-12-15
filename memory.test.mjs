@@ -33,9 +33,17 @@ function setup(t) {
       { path: file },
       cwd,
     );
-  const finish = () => {
+  const finish = (reverted = false) => {
     s.workflow.tasks[0].touched = [file];
-    settleGoal(s, { task: 'goal', seen: [read()], last: 'No code change needed or made.\nREADY' }, cwd);
+    const ready = () =>
+      settleGoal(s, { task: 'goal', seen: [read()], last: 'No code change needed or made.\nREADY' }, cwd);
+    ready();
+    if (!reverted) {
+      assert.match(s.next, /Only static evidence/);
+      assert.equal(s.workflow.stage, 'execute');
+      ready();
+    }
+    assert.equal(s.workflow.stage, 'audit');
     settleGoal(
       s,
       { task: null, audit: true, seen: [read()], last: 'VERDICT_SHOULD_NOT_LEAK\nVERIFIED' },
@@ -88,7 +96,7 @@ test('observed changes survive turns, ignore errors and no-ops, distinguish drif
   const second = setup(t);
   second.change(2);
   second.change(1);
-  second.finish();
+  second.finish(true);
   assert.match(goalCard(second.s, second.cwd, true), /reverted/i);
 });
 test('legacy direct proof seeds a bounded map without private paths, arguments, session IDs or stale targets', (t) => {

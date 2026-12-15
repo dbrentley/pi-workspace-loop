@@ -100,7 +100,9 @@ import {
   searchName,
   fetchName,
 } from './research.mjs';
-const controllerVersion = '4.2.3';
+import { calcName, calcTool } from './calculation.mjs';
+import { investigationHint } from './investigation.mjs';
+const controllerVersion = '4.3.0';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -120,6 +122,7 @@ export function registerLoop(pi, openStore = store) {
   const pages = new Map(),
     localPages = new Map(),
     interactions = new Set();
+  pi.registerTool?.(calcTool(() => ({ s, turn })));
   pi.registerTool?.(cleanupTool(() => ({ s, turn }), persist));
   pi.registerTool?.(tabTool(() => ({ s, turn })));
   pi.registerTool?.(captureTool(() => ({ s, turn })));
@@ -217,6 +220,7 @@ export function registerLoop(pi, openStore = store) {
     unmanaged.clear();
     visualAccess(tabName, false);
     visualAccess(cleanupName, false);
+    visualAccess(calcName, false);
     visualAccess(pixelName, false);
     visualAccess(captureName, false);
     reporting(false);
@@ -357,6 +361,15 @@ export function registerLoop(pi, openStore = store) {
           'Design research needs direct, read-only mcp__search__search and mcp__search__fetch_content. Enable the trusted search MCP provider, then /loop resume.',
         );
       }
+      turn.calc = visualAccess(
+        calcName,
+        !!s.design &&
+          !inspectFirst &&
+          !turn.investigating &&
+          !s.design.readbackOnly &&
+          !s.reportRepair &&
+          !s.baselineTurn,
+      );
       const managed =
         !s.design &&
         !s.reportRepair &&
@@ -573,6 +586,8 @@ export function registerLoop(pi, openStore = store) {
       turn.batchSize = 0;
       delete turn.researchBatch;
       delete turn.researchCalls;
+      delete turn.calcCall;
+      delete turn.related;
       turn.batchCalls = 0;
       turn.batchMayMutate = false;
       delete turn.checkpointCall;
@@ -597,6 +612,22 @@ export function registerLoop(pi, openStore = store) {
       };
     if (turn.proposal || (turn.cutout && e.toolName !== checkpointName))
       return { block: true, terminate: true, reason: 'Work session closed. Await settlement.' };
+    if (e.toolName === calcName) {
+      if (
+        !turn.calc ||
+        turn.inspectFirst ||
+        turn.investigating ||
+        turn.batchSize !== 1 ||
+        turn.batchCalls ||
+        !e.toolCallId ||
+        e.parentToolCallId ||
+        turn.calcCall
+      )
+        return { block: true, reason: 'Use loop_calc alone during active design.' };
+      turn.calcCall = e.toolCallId;
+      turn.batchCalls++;
+      return;
+    }
     if (e.toolName === cleanupName) {
       if (
         !turn.cleanup ||
@@ -881,6 +912,7 @@ export function registerLoop(pi, openStore = store) {
     const { toolName: name, input } = e,
       local = browserCall(e);
     if (
+      name === calcName ||
       name === cleanupName ||
       name === checkpointName ||
       name === pixelName ||
@@ -889,14 +921,24 @@ export function registerLoop(pi, openStore = store) {
     )
       return;
     if (s.design?.research && researchTool(name)) {
+      const authorized = turn.researchCalls?.has(e.toolCallId);
+      if (authorized) turn.watch.stats.calls++;
       if (collectResearch(s, turn, e)) {
         turn.watch.batch.observed = true;
         turn.route = routeAfter(turn.route, { kind: 'observation' });
       }
       if (turn.version === (s.goalVersion || 0) && !turn.inspectFirst) {
         if (!persist()) return;
-        const hint = researchHint(s);
-        if (hint && s.design.stage !== 'review' && (name === searchName || !s.design.research.pages.length))
+        const hint = [
+          investigationHint(s),
+          name === searchName || !s.design.research.pages.length || turn.related?.length
+            ? researchHint(s)
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        delete turn.related;
+        if (hint && s.design.stage !== 'review' && authorized)
           return { content: [...(e.content || []), { type: 'text', text: '[Design controller] ' + hint }] };
       }
       return;

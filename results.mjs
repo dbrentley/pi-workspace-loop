@@ -8,6 +8,7 @@ import { unsupportedStatus } from './workload.mjs';
 import { nextTask, blockedRoots, rootMessage } from './scheduling.mjs';
 import { profileLine } from './workload.mjs';
 import { changeLines } from './memory.mjs';
+import { coverage } from './investigation.mjs';
 const line = (s) =>
   String(s || '')
     .replace(/[\x00-\x1f\x7f]/g, ' ')
@@ -203,6 +204,9 @@ export function goalCard(s, cwd, full = false, includeReceipts = full) {
     legacy?.length && legacy.map((url) => 'Evidence: ' + url + ' (unversioned)').join('\n'),
     [
       workChecks && 'Implementation evidence: ' + workChecks,
+      s.goalLoop?.challenge &&
+        !proof.some((p) => p.kind === 'execution' || (p.kind === 'browser' && p.interacted)) &&
+        'Limitation: no execution or browser interaction in the accepted evidence. Static inspection is not a runtime check.',
       reviewChecks && (tasks.length ? 'Review evidence: ' : 'Evidence: ') + reviewChecks,
     ]
       .filter(Boolean)
@@ -312,6 +316,14 @@ export function resultsText(s, cwd) {
     title,
     activityLine(s),
     final,
+    s.design?.research &&
+      [
+        `Public research: ${s.design.research.pages.length} retained pages. ${s.design.research.followup ? 'Targeted follow-up requested. ' : ''}Access is not proof of a claim.`,
+        coverage(s.design.research),
+        ...s.design.research.pages.map((p) => `Inspected at iteration ${p.iteration}: ${p.url}`),
+      ]
+        .filter(Boolean)
+        .join('\n'),
     ...cards,
     unfinished.join('\n'),
     usageLine(s.usage) && 'Run: ' + usageLine(s.usage),

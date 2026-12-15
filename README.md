@@ -12,6 +12,8 @@ Use one command at a time. `/loop design` ends with a reviewed specification, no
 
 Incomplete readback after a design edit triggers a read-only verification pass, not another rewrite. `/loop resume` returns older mistaken “GAP: none” revisions to independent review of the existing file. It does not approve the old verdict or enable research retroactively.
 
+**Adaptive design and engineering.** No extra command, ticket, or report. Pi is guided to investigate decisions that affect the outcome, compare alternatives when useful, and challenge assumptions against a real user journey or failure case. In design, `loop_calc` supports local arithmetic and combinations without scripts or file access. Direct implementation can get a focused behavior-check follow-up if only static evidence exists; this does not grant permission to run anything. Independent review checks changed code, not just the documentation. Simple edits stay narrow.
+
 **Optional public research for design** (offline by default):
 
 ```text
@@ -20,6 +22,8 @@ Incomplete readback after a design edit triggers a read-only verification pass, 
 ```
 
 Use a public idea only: search terms may be sent to the internet. Requires a trusted, directly exposed search MCP server with `mcp__search__search` and `mcp__search__fetch_content`, annotated read-only (DuckDuckGo-style `URL:` results). Pi searches and reads public HTTPS results, documents findings under `## Sources` and fetches cited pages again in review. Search snippets alone cannot pass. If the primary search is empty, the controller can suggest a public Bing results page for that same query through the same approved fetch tool. Mention `DuckDuckGo only` to disable that fallback. Listed paths may be abbreviated; Pi must open and verify actual sources. Discovery URLs and candidate links can survive a continuation; no search results page counts as a citation. Keep search listings out of `## Sources`. A saved Bing fallback link explicitly marked “Discovery listing only” is ignored, not credited or re-fetched during review. If the provider isn't available the run pauses rather than inventing citations. No additional permission to implement, use shell commands, or access other workspace files. The server must enforce public DNS and redirect safety. Don't use this flag for confidential requests.
+
+Research can use quoted phrases and bounded named terms from inspected public pages alongside the original topic, and follow relevant same-origin documentation links. Repeated listings and weak topic coverage prompt a different approach. A saved draft with thin coverage can receive one targeted follow-up, not an endless source quota. `/loop results` lists inspected pages. These text signals cannot establish source quality: check actual findings and unresolved assumptions in the design. Ordinary coding uses local repository evidence and the existing authorized source workflow, not automatic web searches.
 
 ## Example: implement a sprint ticket
 
@@ -45,7 +49,7 @@ To update, pause any active run, exit Pi and run:
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.2.3; validator: 4.2.3`. Updating doesn't resume anything. Don't load two copies of the extension.
+Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.3.0; validator: 4.3.0`. Updating doesn't resume anything. Don't load two copies of the extension.
 
 **Existing checkpoints keep their workflow.** `/loop resume` preserves the board, proof and unresolved effects of older runs. It does not convert unfinished work to success or silently drop requirements. A new workspace goal uses direct mode by default. `/loop stop` ends a run permanently; do not use it just to update.
 

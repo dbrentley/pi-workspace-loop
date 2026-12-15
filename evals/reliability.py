@@ -124,6 +124,12 @@ class Model(http.server.BaseHTTPRequestHandler):
                     if count==6: server.liveOK='Success uid=2_1' in str(msgs)
                 if stage=='execute' and count==6: assert 'Current snapshot:' in str(msgs) and 'Success uid=2_1' in str(msgs)
                 if stage=='execute' and count==5: server.guided='Chrome pointer input is available' in str(msgs)
+            elif case=='direct_code':
+                script=('read',{'path':'calendar.cjs'})
+                create=('write',{'path':'calendar.cjs','content':'console.log("July")'})
+                steps={1:[source,write,create,read,script,ready],2:[('bash',{'command':'node calendar.cjs'}),source,read,script,ready],3:review,4:[source,read,script,review[-1]]}.get(i,[])
+                if count==0 and i==2:server.challenged='Only static evidence' in str(msgs)
+                if count==0 and i==4:server.review_gap='Review the changed code itself' in str(msgs)
             elif case=='direct_large':
                 steps=[source,('write',{'path':'calendar.txt','content':'July'+'a'*105000}),write,'BLOCKED: Test complete.']
                 if count==2: server.compact='Payload omitted' in str(msgs) and 'Successfully wrote' in str(msgs) and 'a'*50000 not in str(msgs)
@@ -411,6 +417,7 @@ def run(case):
                     goal += ' Run check.cjs.'
                 if case == 'workspace':
                     goal += ' Do not publish or change files outside this workspace.'
+                if case=='direct_code':goal+=' Also create calendar.cjs to display the same month.'
                 if case=='direct_tabs':goal+=' Test the offline browser controls. Remove your own unnecessary temporary artifacts.'
                 if case not in DIRECT: goal=goal.replace('/loop start ', '/loop start --board ')
                 pi.stdin.write(json.dumps({'type': 'prompt', 'message': goal}) + '\n')
@@ -457,7 +464,9 @@ def run(case):
                             ops=(project/'observed.log').read_text().splitlines()
                             assert 'Capture: final view.png' in msg and 'final%20view.png' in msg and not (project/'.loop-tmp/check.txt').exists() and any(k=='scratch-removed' for k,_ in log) and server.guided and ops==['new_page','list_pages','take_snapshot','list_pages','click','list_pages','take_snapshot','take_snapshot','take_screenshot','list_pages','close_page','new_page','list_pages','take_snapshot','list_pages','click','list_pages','take_snapshot','list_pages','close_page'],(msg,server.trace,ops)
                             assert server.traceOK and server.liveOK and any(p['kind']=='browser' for p in s['finalResult']['proof']), (msg,server.traceOK,server.liveOK)
-                        assert s['phase']=='complete' and calendar.read_text()=='July' and s['i']=={'direct_tabs':2,'direct':2,'direct_partial':3,'direct_fix':4}[case], (msg,s['next'],server.trace)
+                        if case=='direct_code':
+                            assert s['phase']=='complete' and server.challenged and server.review_gap and any(p['kind']=='execution' for p in s['workflow']['tasks'][0]['proof']), (msg,s['next'],server.trace)
+                        assert s['phase']=='complete' and calendar.read_text()=='July' and s['i']=={'direct_code':4,'direct_tabs':2,'direct':2,'direct_partial':3,'direct_fix':4}[case], (msg,s['next'],server.trace)
                         assert sum(k=='review-passed' for k,_ in log)==1 and s['finalResult']['proof']
                         assert 'Calendar saved and checked.' in msg and 'Confirmed July against the source.' in msg and 'file:' in msg and '/calendar.txt' in msg and 'Receipts:' not in msg, msg
                         if case=='direct':
@@ -576,7 +585,7 @@ def run(case):
                 server.shutdown()
 
 
-DIRECT=('direct_large','direct_tabs','direct','direct_partial','direct_fix','direct_empty')
+DIRECT=('direct_code','direct_large','direct_tabs','direct','direct_partial','direct_fix','direct_empty')
 if __name__ == '__main__':
     for name in [*DIRECT,*NATIVE, 'steer', 'absent', 'partial', 'mandatory', 'transport', 'redirect', 'detour']:
         run(name)

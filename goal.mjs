@@ -22,6 +22,7 @@ import { pointerRoute } from './ui-routes.mjs';
 import { sourcesFor } from './workflow.mjs';
 import { reviewGuide, reviewCycle } from './review.mjs';
 import { workGuide } from './memory.mjs';
+import { implementationChallenge, reviewCoverage } from './quality.mjs';
 
 export function startGoal(s, cwd, explicit = []) {
   const sources = sourcesFor(s.goal, cwd, explicit);
@@ -228,6 +229,7 @@ export function settleGoal(s, turn, cwd) {
     return halt(s, 'paused', s.next);
   }
   if (audit && signal === 'FIX' && summary) {
+    delete g.inspected;
     const cycle = reviewCycle(s, turn, cwd);
     if (cycle === 'inspect') {
       s.next =
@@ -314,6 +316,7 @@ export function settleGoal(s, turn, cwd) {
         )
       )
         throw Error('Independently inspect a changed result: ' + t.touched.slice(-5).join(', '));
+      reviewCoverage(s, seen, cwd);
       verifyAudit(s, seen, seen, cwd);
       if (turn.tabs?.size && !turn.cleanupAttempted && !g.cleanupReminder) {
         g.cleanupReminder = true;
@@ -336,6 +339,13 @@ export function settleGoal(s, turn, cwd) {
       )
         throw Error('Inspect the changed result: ' + p);
     const checked = verifyTask(s, t, seen, seen, cwd, summary);
+    const challenge = implementationChallenge(s, seen, cwd);
+    if (challenge) {
+      s.next = challenge;
+      record(s, 'behavior-challenge', {});
+      return;
+    }
+    delete g.inspected;
     g.reviewSources = Object.fromEntries(sources(s, cwd).map((p) => [p, version(p, cwd)]));
     Object.assign(t, { state: 'verified', proof, verifiedCriteria: checked.criteria, summary });
     delete g.cleanupReminder;

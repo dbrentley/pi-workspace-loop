@@ -2,6 +2,7 @@ import { status, clean } from './core.mjs';
 import { opaqueLabel } from './verification.mjs';
 import { designPrompt } from './design.mjs';
 import { goalPrompt } from './goal.mjs';
+import { qualityGuide } from './quality.mjs';
 import { flowPrompt } from './workflow.mjs';
 import { webMode, webPrompt } from './web.mjs';
 import { candidateLogs } from './local-checks.mjs';
@@ -30,6 +31,10 @@ export function iterationPrompt(s, turn, cwd) {
   } else if (s.goalLoop) prompt = goalPrompt(s, turn, cwd);
   else if (s.workflow) prompt = flowPrompt(s, webMode(s) ? webPrompt(s) : '', cwd, turn.native);
   else prompt = webMode(s) ? webPrompt(s) : legacyPrompt(s);
+  if (s.design || (!webMode(s) && ['execute', 'audit'].includes(s.workflow?.stage))) {
+    const guide = qualityGuide(s, turn, cwd);
+    if (guide) prompt += '\n' + guide;
+  }
   if (turn.tabs && !s.goalLoop) {
     if (turn.tabs.size && s.workflow.stage === 'audit')
       prompt += '\nRelease managed tabs with loop_tabs {} alone before review. Never close other tabs.';

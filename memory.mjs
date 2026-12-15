@@ -85,6 +85,11 @@ export function rememberChange(s, op, e, cwd) {
     count: (old?.count || 0) + 1,
     iteration: s.i,
     gap: !!(old && (old.gap || old.after !== op.before)),
+    ...(e.toolName === 'edit' &&
+    Number.isSafeInteger(e.details?.firstChangedLine) &&
+    e.details.firstChangedLine > 0
+      ? { editLine: e.details.firstChangedLine }
+      : {}),
     names: [...new Set([...(old?.names || []), ...names])].slice(-10),
   };
   g.changes = [...rows.filter((v) => v.file !== file), row].slice(-64);
