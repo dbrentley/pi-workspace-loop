@@ -2,7 +2,7 @@
 // private brief terms, raw queries or builder conclusions in investigation memory.
 import { hash } from './ledger.mjs';
 const general = new Set(
-  'a an and or on of in at is are with for by as the this that from it my your current new existing research design refine findings based improve build create make develop plan public using web based product inspired machine machines software worth watching guide official game games'.split(
+  'a an and or on of in at is are with for by as the this that from it my your current new existing research design refine findings based improve build create make develop plan public using web based product inspired machine machines software worth watching guide official game games independently review into complete implementation ready specification'.split(
     ' ',
   ),
 );

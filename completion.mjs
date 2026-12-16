@@ -40,7 +40,20 @@ function linesOf(body) {
         skip = heading[1].length;
       continue;
     }
-    if (!skip && raw.trim()) rows.push({ line: i + 1, text: raw.trim() });
+    if (!skip && raw.trim()) {
+      const prior = rows.at(-1);
+      if (
+        prior &&
+        prior.end === i &&
+        !/[.!?]$/.test(prior.text) &&
+        !/^\s*(?:\||[-*+]\s|\d+[.)]\s)/.test(raw) &&
+        !prior.text.startsWith('|') &&
+        prior.text.length + raw.length < 4096
+      ) {
+        prior.text += ' ' + raw.trim();
+        prior.end = i + 1;
+      } else rows.push({ line: i + 1, end: i + 1, text: raw.trim() });
+    }
   }
   return rows;
 }
@@ -57,7 +70,7 @@ function distributionChecks(rows, body, add) {
   if (!shapes.length || new Set(shapes.map((m) => m[1] + '/' + m[2])).size !== 1) return;
   const [, draws, n] = shapes[0].map(Number);
   const constraint =
-    /\b(?:within|must (?:be|lie)(?: within)?|target(?: return)?[: ]*)[\s*`]*(\d+(?:\.\d+)?)%?\s*[-–—]\s*(\d+(?:\.\d+)?)%/i;
+    /\b(?:within|passes at|must (?:be|lie)(?: within)?|target(?: return)?[: ]*)[\s*`]*(\d+(?:\.\d+)?)%?\s*[-–—]\s*(\d+(?:\.\d+)?)%/i;
   const criteria = rows.find((x) => /return|expected value/i.test(x.text) && constraint.test(x.text));
   const band = criteria?.text.match(constraint);
   const mc = rows.find((x) => /monte carlo/i.test(x.text) && /±/.test(x.text));
@@ -116,7 +129,14 @@ export function designFindings(body, goal = '') {
   const add = (row, message) => {
     if (row) issues.push({ line: row.line, message });
   };
-  const unfinished = rows.filter((x) => outstanding(x.text));
+  const unfinished = rows.filter((x) =>
+    outstanding(
+      x.text
+        .replace(/\b(?:were|was) provisional\b/gi, 'were preliminary')
+        .replace(/\b(?:old|previous|original) provisional (?:values|rows|figures)\b/gi, 'historical values')
+        .replace(/\bprovisional\b(?=[^()]{0,80}\) is now (?:closed|resolved|settled|fixed))/gi, 'historical'),
+    ),
+  );
   if (
     unfinished.length &&
     !/\b(?:rough draft only|leave .{0,50}(?:open|undecided|provisional)|placeholders? (?:allowed|only))\b/i.test(
@@ -133,12 +153,12 @@ export function designFindings(body, goal = '') {
         '.',
     );
   if (
-    /\b(?:shared|same|common) (?:draw|sample|random event)\b/i.test(text) &&
+    /\b(?:shared|same|common|one|single) (?:draw|sample|random event)\b/i.test(text) &&
     /\b(?:identical (?:cards|picks|selections|inputs)|copy.{0,18}all)\b/i.test(text)
   ) {
     const claim = rows.find(
       (x) =>
-        /\b(?:chance|probability) (?:that )?at least one\b/i.test(x.text) &&
+        /\b(?:(?:chance|probability) (?:that )?|P\s*\(\s*)at least one\b/i.test(x.text) &&
         /\d/.test(x.text) &&
         !/(?:independent|correlat|overlap|identical|copied)/i.test(x.text),
     );

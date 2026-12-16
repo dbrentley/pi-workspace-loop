@@ -1,4 +1,6 @@
-# Workspace Loop 4.4.0 — design contract
+# Workspace Loop 4.4.1 — design contract
+
+A DRAFT marker plus current complete readback binds a controller-selected literal excerpt. It never supplies approval. Independent review and revision still need their own evidence. Soft-wrapped prose is joined for quantitative checks, not for file identity or read coverage. `public-leads.mjs` takes only previously reviewed public citation URLs without query or fragment for a single explicitly named unchanged design under fresh research permission. Older paused readbacks can recover candidates by matching the ledger’s completed review to a workspace session, exact source read and successful paired fetches. No fetched text, prior verdicts or prior verification carry over.
 
 Design recovery distinguishes a returned exact-match rejection from an uncertain write. For a claimed regular draft with one identified unresolved edit, a complete current read and matching preimage SHA-256 retire the failed intent without revision credit. Retain the replay guard and targeted-edit-only restriction. Ambiguous operations, intervening changes and incomplete reads are not cleared by this rule.
 

@@ -41,7 +41,7 @@ function* messages(file, workspace, budget) {
     fs.closeSync(fd);
   }
 }
-function* archives(ctx) {
+export function* archives(ctx) {
   const sm = ctx.sessionManager,
     dir = sm?.getSessionDir?.();
   if (!dir || !path.isAbsolute(dir)) return;

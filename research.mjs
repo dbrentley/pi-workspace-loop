@@ -116,9 +116,41 @@ function listedPages(text) {
   }
   return [...pages];
 }
+export function publicLeads(s, body, urls) {
+  const r = s.design?.research;
+  if (
+    !r ||
+    researchDenied(s.goal) ||
+    /\b(?:only (?:use|search|fetch)|do not (?:fetch|visit|revisit)|exclude|avoid|never (?:use|visit))\b/i.test(
+      s.goal,
+    )
+  )
+    return false;
+  const citations = new Set(
+    lineURLs(body.match(/^## Sources[ \t]*\r?\n([\s\S]*?)(?=^#{1,2}\s|(?![\s\S]))/im)?.[1] || ''),
+  );
+  const leads = urls
+    .filter((u) => citations.has(u) && safeURL(u) && !discovery(u) && !/[?#]/.test(u))
+    .slice(0, 12);
+  if (!leads.length) return false;
+  r.sourceLeads = leads;
+  r.candidates = [...new Set([...leads, ...(r.candidates || [])])].slice(0, 32);
+  return true;
+}
 export function researchHint(s) {
   const r = s.design.research;
   if (!r) return '';
+  if (
+    !s.design.readbackOnly &&
+    s.design.stage !== 'review' &&
+    r.sourceLeads?.some((url) => !r.pages.some((p) => p.url === url) && !r.unreadable?.includes(hash(url)))
+  )
+    return (
+      'Reinspect relevant public references from the named input first via ' +
+      fetchName +
+      ' {url}. These are leads only, not evidence. Research the subject, not the review process: ' +
+      JSON.stringify(r.sourceLeads)
+    );
   const links = (r.candidates || []).filter((url) => !r.pages.some((p) => p.url === url)).slice(0, 20);
   while (JSON.stringify(links).length > 2200) links.pop();
   if (r.backup)
@@ -197,7 +229,10 @@ export function researchGate(s, e, turn, annotations) {
     !['main', 'markdown', 'text'].includes(a.parse_mode ?? 'text') ||
     (!r.pages.some((p) => p.url === a.url) &&
       (s.design.stage === 'review' ||
-        (!r.candidates?.includes(a.url) && a.url !== r.backup && !r.alternates?.includes(a.url))))
+        (!r.candidates?.includes(a.url) &&
+          !r.sourceLeads?.includes(a.url) &&
+          a.url !== r.backup &&
+          !r.alternates?.includes(a.url))))
   )
     return (
       'Use only {url} with an exact public HTTPS result URL from this search, or a previously inspected source. No guessed paths. ' +
@@ -270,7 +305,8 @@ export function collectResearch(s, turn, e) {
     return failed();
   const url = e.input.url,
     page = { url, digest: hash(text), iteration: s.i };
-  if (!r.candidates?.includes(url) && !r.pages.some((p) => p.url === url)) return false;
+  if (!r.candidates?.includes(url) && !r.sourceLeads?.includes(url) && !r.pages.some((p) => p.url === url))
+    return false;
   const previous = r.pages.find((p) => p.url === url);
   const links = inspectPage(r, page, text) || [];
   if (s.design.stage !== 'review' && links.length) {

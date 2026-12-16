@@ -33,6 +33,15 @@ export function store(cwd, base = join(homedir(), '.local/state/pi-loop')) {
       const row = load.get();
       return row ? { ...JSON.parse(row.data), rev: row.rev } : null;
     },
+    previousReview(id) {
+      return db
+        .prepare(
+          `SELECT run_id,iteration FROM loop_event AS e WHERE kind='complete'
+        AND seq < (SELECT min(seq) FROM loop_event WHERE run_id=?)
+        AND EXISTS (SELECT 1 FROM loop_event d WHERE d.run_id=e.run_id AND d.iteration=e.iteration AND d.kind='dispatch' AND json_extract(d.data,'$.stage')='review') ORDER BY seq DESC LIMIT 1`,
+        )
+        .get(id);
+    },
     history(id, limit = 30) {
       return db
         .prepare(

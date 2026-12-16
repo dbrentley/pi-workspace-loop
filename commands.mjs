@@ -1,5 +1,6 @@
 import { startGoal } from './goal.mjs';
 import { enableResearch, researchDenied, researchHint } from './research.mjs';
+import { priorLeads } from './public-leads.mjs';
 import { inheritWorkspace } from './memory.mjs';
 import { start, resume, userText } from './core.mjs';
 import { newDesign, designSources, referencedSources, restoreDesignReview } from './design.mjs';
@@ -75,7 +76,10 @@ export function begin(cmd, text, cwd, rev, previous) {
   };
   if (cmd === 'design') {
     next.design = newDesign(cwd, [...sources, ...referencedSources(text)]);
-    if (research) enableResearch(next);
+    if (research) {
+      enableResearch(next);
+      priorLeads(next, cwd, previous);
+    }
     next.next = 'Draft the specification, not the implementation.';
   } else if (board || webMode(next) || !startGoal(next, cwd, sources))
     next.workflow = initWorkflow(next, cwd, sources);
@@ -182,6 +186,15 @@ export function continueRun(state, text, cwd, history) {
     s.design.readbackOnly = true;
     s.next = `Read the saved ${s.design.file} and report DRAFT with a matching QUOTE. No new discovery needed.`;
   }
+  if (
+    !text &&
+    !s.needsInspection &&
+    s.design?.stage === 'draft' &&
+    s.design.claimed &&
+    s.design.readbackOnly &&
+    /^Design verification stalled: Read the saved/.test(reason)
+  )
+    s.next = `Read all of ${s.design.file} and finish with DRAFT: a short description. Readback is matched automatically. No new discovery needed.`;
   record(s, 'resumed', { revision: s.goalVersion || 0 });
   return s;
 }

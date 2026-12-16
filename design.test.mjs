@@ -8,6 +8,12 @@ import {newDesign,designGate,designPrompt,finishDesign,referencedSources} from '
 import {webMode} from './web.mjs';
 import {continueRun} from './commands.mjs';
 
+test('a complete read binds the draft even with wrapped, reversed, or absent quotes; never grants review',t=>{
+ for(const answer of ['DRAFT: finished.\n\nQUOTE: Watch the bot.', 'QUOTE:\n> Watch the bot.\n\nDRAFT: finished.', 'DRAFT: finished.', 'DRAFT: finished.\nQUOTE: "Watch the bot. One map."']){
+  const {s,save,read,settle}=setup(t);save();settle(answer,[read('Watch the bot.')]);assert.equal(s.design.stage,'draft');settle(answer,[read()]);assert.equal(s.design.stage,'review',s.next);assert.equal(s.phase,'active');
+  settle('READY: fine.',[read()]);assert.equal(s.design.stage,'review');assert.equal(s.phase,'active');
+ }
+});
 test('a reasoned READY cannot defer required rows; correcting them requires fresh independent review',t=>{
  const {s,save,read,settle}=setup(t);const partial=doc.replace('One map.','Required rows 7–10 remain provisional.');save(partial);
  settle('DRAFT: initial\nQUOTE: Watch the bot.',[read(partial)]);

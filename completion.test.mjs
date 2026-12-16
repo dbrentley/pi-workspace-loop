@@ -40,6 +40,24 @@ test('audit flags both tails, shared dependence, fractional state and statistica
   assert.deepEqual(designFindings(revised), []);
   assert.match(designFindings(revised.replace('96.38%', '95.00%'))[0].message, /Recalculate/);
 });
+test('soft wraps do not hide test defects or turn closed history into a current deferral', () => {
+  const body =
+    spec
+      .replace('Monte Carlo with 200,000 rounds must', 'Monte Carlo with 200,000 rounds\n  must')
+      .replaceAll('| provisional |', '| computed |') +
+    '\n\nRows were provisional in the prior document. The old\nprovisional values failed.';
+  const issues = designFindings(body)
+    .map((x) => x.message)
+    .join(' ');
+  assert.match(issues, /standard error/);
+  const repeat='One draw per round resolves all cards. Identical picks win together.\nP(at least one card pays) ≈ 0.97.';
+  assert.match(designFindings(repeat)[0].message,/Shared outcomes/);
+  assert.doesNotMatch(issues, /Finish outstanding/);
+  assert.match(
+    designFindings('## Behavior\nRequired settings remain provisional.')[0].message,
+    /Finish outstanding/,
+  );
+});
 test('ordinary choices, explicit scope limits and examples are not deferred work', () => {
   assert.deepEqual(
     designFindings(

@@ -60,6 +60,7 @@ import {
   bindLegacyGuards,
   codeObservation,
 } from './recovery.mjs';
+import { restoreLeads } from './public-leads.mjs';
 import { begin, checkpointView, continueRun, revise } from './commands.mjs';
 import { iterationPrompt } from './prompts.mjs';
 import { policy } from './policy.mjs';
@@ -103,7 +104,7 @@ import {
 } from './research.mjs';
 import { calcName, calcTool } from './calculation.mjs';
 import { investigationHint } from './investigation.mjs';
-const controllerVersion = '4.4.0';
+const controllerVersion = '4.4.1';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -1467,6 +1468,7 @@ export function registerLoop(pi, openStore = store) {
             : undefined;
           s = continueRun(s, text, c.cwd, history);
           bindLegacyGuards(s, c);
+          if (!text) restoreLeads(s, c, db);
         } else {
           if (s && ['active', 'paused'].includes(s.phase))
             throw Error('Stop or resume the existing run first.');

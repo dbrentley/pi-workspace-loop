@@ -54,6 +54,7 @@ class Model(http.server.BaseHTTPRequestHandler):
    if CASE=='design':
     incomplete='The bot chooses a tower. Required purchase explanations remain provisional.'
     steps[2]=('write',{'path':file,'content':spec.replace('The bot chooses a tower.',incomplete)})
+    steps[4]='QUOTE:\n> Watch the bot offline.\n\nDRAFT: Specifying the offline match.'
     steps[7]='READY: Looks ready.\nQUOTE: Watch the bot offline.'
     if len(STEPS)==8:assert 'Resolve before approval:' in prompt and 'Finish outstanding' in prompt,prompt[-700:]
     patch={'oldText':incomplete,'newText':'Show the purchase reason.'}
