@@ -109,6 +109,7 @@ export function revise(state, text, cwd, retryBlocked = false) {
       .join('\n');
     if (s.design) {
       delete s.design.readbackOnly;
+      delete s.design.reviewChecks;
       if (s.design.research && researchDenied(note)) delete s.design.research;
       const required = [...s.design.sources, ...referencedSources(activeRefs)].filter(
         (file) => !s.forbiddenPaths?.includes(localPath(file, cwd)),
@@ -150,6 +151,10 @@ export function continueRun(state, text, cwd, history) {
     );
   restoreTrackerCascade(s, cwd, history);
   restoreDesignReview(s);
+  if (s.design) {
+    delete s.design.reviewChecks;
+    delete s.design.reviewProgress;
+  }
   if (text) s = revise(s, text, cwd, true);
   else if (s.goalLoop) {
     delete s.goalLoop.last;
@@ -172,6 +177,15 @@ export function continueRun(state, text, cwd, history) {
   s.needsInspection = unresolved(s) || s.inFlight !== false || !!s.needsInspection;
   if (!s.needsInspection)
     s.next = s.next.replace(/^Inspect the effects of the last step BEFORE retrying\. /, '');
+  if (
+    !text &&
+    !s.needsInspection &&
+    s.design?.stage === 'review' &&
+    s.design.research?.reviewUrls?.length &&
+    /^Design verification stalled: Fetch this cited page/.test(reason)
+  )
+    s.next =
+      'Restart this independent review. Read both the output and named inputs. Recheck every cited page using {url} only, before calculations. Checks carry across review turns on unchanged documents.';
   if (s.needsInspection) s.reportRepair = false;
   else if (s.design?.research && !s.design.research.pages.length) s.next = researchHint(s);
   else if (

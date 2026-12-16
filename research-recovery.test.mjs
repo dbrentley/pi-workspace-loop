@@ -47,6 +47,9 @@ test('Ada search variants and bounded presentation options work without enabling
   const url = 'https://example.org/guide';
   result(searchName, { query: 'IGT keno' }, 'URL: ' + url);
   assert.ok(!decide(fetchName, { url, max_length: 6000, parse_mode: 'main' }).reason);
+  for (const max_length of [20000, 30000])
+    assert.match(decide(fetchName, { url, max_length }).reason, /invalid max_length.*16000/);
+  assert.ok(!decide(fetchName, { url, max_length: 16000 }).reason);
   for (const opts of [
     { max_length: 1000000 },
     { backend: 'curl' },

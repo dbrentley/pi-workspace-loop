@@ -1,4 +1,6 @@
-# Workspace Loop 4.4.1 — design contract
+# Workspace Loop 4.4.2 — design contract
+
+Design review spans dispatches. Retain only checks of cited pages independently fetched during review, scoped to the goal revision, cited URLs, document identities and complete readback hashes. Every verdict still requires current document reads. Each URL can relieve stalls once per review; a digest mismatch, input change, revision, steering or resume cannot reuse a stale check. Source checks establish access, not semantic truth. Bounded distinct successful design calculations count as investigation, not implementation evidence.
 
 A DRAFT marker plus current complete readback binds a controller-selected literal excerpt. It never supplies approval. Independent review and revision still need their own evidence. Soft-wrapped prose is joined for quantitative checks, not for file identity or read coverage. `public-leads.mjs` takes only previously reviewed public citation URLs without query or fragment for a single explicitly named unchanged design under fresh research permission. Older paused readbacks can recover candidates by matching the ledger’s completed review to a workspace session, exact source read and successful paired fetches. No fetched text, prior verdicts or prior verification carry over.
 

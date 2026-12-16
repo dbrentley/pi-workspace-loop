@@ -25,7 +25,14 @@ export function priorLeads(s, cwd, previous) {
     const versions = previous.evidence?.at(-1)?.versions;
     if ((versions?.[prior.file] ?? versions?.[source.file]) !== hash(source.body)) return;
     const urls = prior.research.pages
-      .filter((p) => p.iteration === previous.i && prior.research.reviewUrls.includes(p.url))
+      .filter(
+        (p) =>
+          (p.iteration === previous.i ||
+            prior.reviewedSources?.some(
+              (x) => x.url === p.url && x.iteration === p.iteration && x.digest === p.digest,
+            )) &&
+          prior.research.reviewUrls.includes(p.url),
+      )
       .map((p) => p.url);
     publicLeads(s, source.body, urls);
   } catch {

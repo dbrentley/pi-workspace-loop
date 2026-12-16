@@ -89,7 +89,29 @@ export function restoreDesignReview(s){
  Object.assign(d,{stage:'review',gap:null,reviewLines:null,gapLines:null,readbackOnly:false});
  s.next=`Independently review the current ${d.file}. The previous review specified no actionable gap.`;
 }
-function decision(s,last,seen,cwd){
+// Credit independent fetches only inside one uninterrupted review of the
+// same complete inputs. A new dispatch still has to read every document.
+function reviewHandoff(s,seen,cwd){
+ const d=s.design,r=d.research;
+ if(d.stage!=='review'||!r?.reviewUrls?.length)return;
+ const documents=[d.file,...d.sources].map(file=>readback(cwd,file,seen));
+ if(documents.some(doc=>!doc))return;
+ const stamp=hash(JSON.stringify([s.goalVersion||0,d.file,d.sources,r.reviewUrls,...documents.map(doc=>hash(doc.body))]));
+ const old=d.reviewChecks;
+ const bank=d.reviewChecks=old?.stamp===stamp?old:{stamp,checks:[]};
+ const credited=d.reviewProgress??=[];
+ let advanced=false;
+ for(const p of r.pages){
+  if(p.iteration!==s.i||!r.reviewUrls.includes(p.url)||!p.digest)continue;
+  if(!credited.includes(p.url)){credited.push(p.url);advanced=true}
+  const found=bank.checks.find(x=>x.url===p.url);
+  if(found)Object.assign(found,p);else bank.checks.push({...p});
+ }
+ const missing=r.reviewUrls.filter(url=>!bank.checks.some(x=>x.url===url));
+ if(advanced){s.stalls=0;return {bank,advanced:true,missing}}
+ return {bank,missing};
+}
+function decision(s,last,seen,cwd,bank){
  last=last.trim().replace(/^```(?:text|markdown)?\s*\n?([\s\S]*?)\n?```$/i,'$1').trim();
  const d=s.design,base={scope:'Design document only: '+d.file,criteria:'A spec reviewed against the original idea, with observable acceptance criteria.',plan:'Draft, challenge in a separate read-only turn, revise concrete gaps, and review again.'};
  const blocked=last.match(/^BLOCKED:\s*([^\n]+)$/i);if(blocked)return {r:{...base,state:'blocked',action:'Design needs user input',next:clean(blocked[1]),checks:[]}};
@@ -124,7 +146,7 @@ function decision(s,last,seen,cwd){
  }
  delete d.readbackOnly;
  if(d.stage==='review')for(const source of d.sources){if(!readback(cwd,source,seen))throw Error('Review the current input spec too: '+source)}
- const cited=tag!=='GAP'?checkCitations(s,current.body):undefined;
+ const cited=tag!=='GAP'?checkCitations(s,current.body,bank):undefined;
  const missing=missingSections(current.body);if(missing.length&&tag!=='GAP')throw Error('Missing nonempty Markdown sections: '+missing.join(', '));
  if(draft){
   const line=current.body.split('\n').find(x=>!/^\s*(?:#|>|```|~~~|https?:)/i.test(x)&&x.trim().length>=3&&current.reads.some(r=>r.body.includes(x.trim().slice(0,120))));
@@ -198,13 +220,17 @@ export function finishDesign(s,last,seen,cwd){
   return;
  }
  const repairing=s.design.readbackOnly;
- let result;try{result=decision(s,last,seen,cwd)}catch(error){
+ let result,review;try{review=reviewHandoff(s,seen,cwd);result=decision(s,last,seen,cwd,review?.bank)}catch(error){
   // One read-only correction is not another failed engineering attempt.
   const repairOnly=!repairing&&s.design.readbackOnly&&!s.design.readbackRedirected;
   if(repairOnly)s.design.readbackRedirected=true;
-  finish(s,null,seen,{repairOnly:repairOnly||advanced});s.next=error.message;if(s.phase==='paused'&&s.stalls>=4)s.reason='Design verification stalled: '+s.next;return;
+  finish(s,null,seen,{repairOnly:repairOnly||advanced||review?.advanced});s.next=error.message;
+  if(review&&!last?.trim())s.next=review.missing.length?'Continue review. Fetch only outstanding citations: '+JSON.stringify(review.missing):'Source checks retained. Reread the documents, finish the independent assessment and give READY or GAP with a short literal QUOTE. No need to repeat completed calculations.';
+  if(s.phase==='paused'&&s.stalls>=4)s.reason='Design verification stalled: '+s.next;return;
  }
  if(result.redirect){finish(s,null,seen,{repairOnly:true});s.next=result.redirect;return}
  const before=s.actions;finish(s,result.r,seen,{cwd,webOnly:true,verifiedTransition:!!result.update});
- if(result.update&&s.actions!==before&&(result.update.stage!=='ready'||s.phase==='complete')){s.design=result.update;delete s.design.readbackRedirected;s.stalls=0}
+ if(result.update&&s.actions!==before&&(result.update.stage!=='ready'||s.phase==='complete')){s.design=result.update;
+  if(s.design.stage==='ready'&&review?.bank)s.design.reviewedSources=review.bank.checks;
+  delete s.design.reviewChecks;delete s.design.reviewProgress;delete s.design.readbackRedirected;s.stalls=0}
 }

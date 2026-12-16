@@ -8,6 +8,17 @@ import {newDesign,designGate,designPrompt,finishDesign,referencedSources} from '
 import {webMode} from './web.mjs';
 import {continueRun} from './commands.mjs';
 
+test('review keeps independent source checks across a forced yield, never across drift or resume',t=>{
+ const {s,save,read,settle,dir}=setup(t);const urls=['https://example.org/a','https://example.org/b'];
+ const body=doc+'## Sources\n'+urls.map(u=>u+' — watch a wave.').join('\n');save(body);s.design.research={words:[],pages:urls.map((url,i)=>({url,digest:String(i).repeat(64),iteration:1}))};s.i=1;
+ settle('DRAFT: saved',[read(body)]);s.i++;s.stalls=3;s.design.research.pages[0].iteration=s.i;settle('',[read(body)]);
+ assert.equal(s.phase,'active');assert.equal(s.stalls,0);assert.match(designPrompt(s),/Still to fetch: \["https:\/\/example.org\/b"\]/);
+ const ready='READY: checked both.\nQUOTE: Watch the bot.';s.i++;s.design.research.pages[1].iteration=s.i;
+ const paused=structuredClone(s);halt(paused,'paused','operator pause');const restarted=continueRun(paused,'',dir);restarted.i++;finishDesign(restarted,ready,[read(body)],dir);assert.notEqual(restarted.phase,'complete');
+ const drift=structuredClone(s);save(body+'\nChanged');finishDesign(drift,ready,[read(body+'\nChanged')],dir);assert.notEqual(drift.phase,'complete');save(body);
+ const changed=structuredClone(s);changed.design.research.pages[0].digest='f'.repeat(64);finishDesign(changed,ready,[read(body)],dir);assert.notEqual(changed.phase,'complete');
+ settle(ready,[read(body)]);assert.equal(s.phase,'complete',s.next);
+});
 test('a complete read binds the draft even with wrapped, reversed, or absent quotes; never grants review',t=>{
  for(const answer of ['DRAFT: finished.\n\nQUOTE: Watch the bot.', 'QUOTE:\n> Watch the bot.\n\nDRAFT: finished.', 'DRAFT: finished.', 'DRAFT: finished.\nQUOTE: "Watch the bot. One map."']){
   const {s,save,read,settle}=setup(t);save();settle(answer,[read('Watch the bot.')]);assert.equal(s.design.stage,'draft');settle(answer,[read()]);assert.equal(s.design.stage,'review',s.next);assert.equal(s.phase,'active');

@@ -121,6 +121,22 @@ test('a single focused primary page can cover all anchors without a source quota
   );
   assert.doesNotMatch(investigationHint(s), /Possible evidence gap/);
 });
+test('valid new calculations relieve investigation pressure, not repeats, failures or unlimited churn', async () => {
+  const turn = { version: 0, calc: true, watch: { stats: { calls: 0 } } };
+  const tool = calcTool(() => ({ s: { design: {} }, turn }));
+  async function run(expr) {
+    turn.calcCall = 'a';
+    turn.watch.batch = {};
+    await tool.execute('a', { expressions: [expr] });
+    return !!turn.watch.batch.observed;
+  }
+  assert.ok(await run('5 2 choose'));
+  assert.ok(!(await run(' 5  2 choose ')));
+  assert.ok(!(await run('1 0 /')));
+  for (let i = 0; i < 31; i++) assert.ok(await run(String(i)));
+  assert.ok(!(await run('50')));
+  assert.equal(turn.watch.stats.calls, 35);
+});
 test('calculator handles combinations and numerical tradeoffs; no code evaluation or replay', async () => {
   assert.deepEqual(calculate(['20 2 choose', '5 2 ^ 3 +', '1 4 /']), [190, 28, 0.25]);
   assert.ok(Math.abs(calculate(['20 2 choose 80 2 choose / 4 *'])[0] - 0.240506329) < 1e-8);

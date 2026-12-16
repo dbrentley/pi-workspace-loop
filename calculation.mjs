@@ -115,6 +115,19 @@ export function calcTool(active) {
           return { expression: i + 1, error: error.message };
         }
       });
+      // Useful arithmetic is investigation, not an idle batch or product proof.
+      // Bound relief per dispatch and ignore repeats and failed expressions.
+      if (turn.watch) {
+        turn.watch.stats.calls++;
+        const known = (turn.calculations ??= new Set());
+        for (const [i, value] of values.entries()) {
+          if (value?.error || known.size >= 32) continue;
+          const key = input.expressions[i].trim().replace(/\s+/g, ' ');
+          if (known.has(key)) continue;
+          known.add(key);
+          turn.watch.batch.observed = true;
+        }
+      }
       return {
         content: [
           {

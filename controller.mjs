@@ -104,7 +104,7 @@ import {
 } from './research.mjs';
 import { calcName, calcTool } from './calculation.mjs';
 import { investigationHint } from './investigation.mjs';
-const controllerVersion = '4.4.1';
+const controllerVersion = '4.4.2';
 
 export function registerLoop(pi, openStore = store) {
   let db,
