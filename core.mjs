@@ -12,7 +12,7 @@ import { hash, record } from './ledger.mjs';
 import { proofOf, readCoverage, resolveChecks, verifyLegacy } from './evidence.mjs';
 export { hash, store } from './ledger.mjs';
 export { receipt, proofOf } from './evidence.mjs';
-export const coreVersion = '4.5.0';
+export const coreVersion = '4.6.0';
 const suspect =
   /(?:-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{8,}|\bBearer\s+\S+|(?:password|api[_-]?key|token|secret)\s*[:=]\s*\S+|:\/\/[^\s/]+:[^\s/]+@)/i;
 class ReportError extends Error {}
@@ -393,7 +393,7 @@ export function pauseNotice(s) {
 }
 export function status(s) {
   return s
-    ? `${s.phase}: ${s.goal}${s.design ? '\nDesign only: ' + s.design.file + ' | ' + s.design.stage + (s.design.gap ? ' | last gap: ' + s.design.gap : '') : ''}${s.goalVersion ? '\nGoal revision: ' + s.goalVersion : ''}${s.quarantine ? '\nSet aside (not verified): ' + s.quarantine.finding : ''}${s.retry ? '\nProvider: ' + s.retry.kind + '; next retry ' + new Date(s.retry.at).toISOString() : ''}${!s.goalVersion && s.clarifications?.length ? '\nUser clarifications:\n' + s.clarifications.join('\n') : ''}\n${s.i}/${s.max ?? 'unlimited'} iterations; ${s.left === null ? 'no time limit' : Math.ceil(remaining(s) / 1000) + 's remaining'}\nScope: ${s.scope}\nCriteria: ${s.criteria}${s.requirements?.length ? '\nRequired checks: ' + describe(s) : ''}${s.pendingEffects && s.phase !== 'complete' ? '\nUnsettled effects: ' + [...s.pendingEffects.paths, ...(s.pendingEffects.opaque ? ['unknown target (inspect before replay)'] : [])].join(', ') : ''}${s.keptFiles?.length ? '\nPreserved on disk (not acceptance evidence): ' + s.keptFiles.join(', ') : ''}\nPlan: ${s.plan}\nLast checkpointed action: ${s.actions.at(-1) || 'none yet'}\nRecent observations (not task completion): ${
+    ? `${s.phase}: ${s.goal}${s.design ? (s.design.plan ? '\nPlan only: ' : '\nDesign only: ') + s.design.file + ' | ' + s.design.stage + (s.design.gap ? ' | last gap: ' + s.design.gap : '') : ''}${s.goalVersion ? '\nGoal revision: ' + s.goalVersion : ''}${s.quarantine ? '\nSet aside (not verified): ' + s.quarantine.finding : ''}${s.retry ? '\nProvider: ' + s.retry.kind + '; next retry ' + new Date(s.retry.at).toISOString() : ''}${!s.goalVersion && s.clarifications?.length ? '\nUser clarifications:\n' + s.clarifications.join('\n') : ''}\n${s.i}/${s.max ?? 'unlimited'} iterations; ${s.left === null ? 'no time limit' : Math.ceil(remaining(s) / 1000) + 's remaining'}\nScope: ${s.scope}\nCriteria: ${s.criteria}${s.requirements?.length ? '\nRequired checks: ' + describe(s) : ''}${s.pendingEffects && s.phase !== 'complete' ? '\nUnsettled effects: ' + [...s.pendingEffects.paths, ...(s.pendingEffects.opaque ? ['unknown target (inspect before replay)'] : [])].join(', ') : ''}${s.keptFiles?.length ? '\nPreserved on disk (not acceptance evidence): ' + s.keptFiles.join(', ') : ''}\nPlan: ${s.plan}\nLast checkpointed action: ${s.actions.at(-1) || 'none yet'}\nRecent observations (not task completion): ${
         s.evidence
           .slice(-4)
           .map((e) => e.note + ' [' + e.tool + ':' + e.id + ']')

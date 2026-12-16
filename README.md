@@ -8,7 +8,28 @@ Give Pi a goal once. It works on the actual deliverable, checks the result and r
 /loop design Design a puzzle game for a five-minute break.
 ```
 
-Use one command at a time. `/loop design` ends with a reviewed specification, not an implementation.
+Use one command at a time. **Design** decides what to build. **Plan** investigates how to build it in this repository. **Start** implements and reviews the result. These are alternatives, not required steps. Design and plan stop before implementation.
+
+## Plan a sprint ticket before implementing it
+
+Start Pi at the repository root. Use an accessible, credential-free HTTPS work item, a local brief, or a task description:
+
+```text
+/loop plan https://example.atlassian.net/browse/APP-123
+/loop plan --from=TICKET.md
+/loop plan Add pagination to the existing audit log without breaking saved filters.
+```
+
+The loop inspects repository files and the supplied requirements, writes the first free `PLAN.md`, `PLAN-2.md`, etc., and reviews it in a separate read-only turn. Expect an implementation brief, acceptance criteria, existing code and affected components, the proposed changes, material risks and concrete tests. It does not run builds or tests, edit application files, commit, or update a ticket. It needs an existing project file to inspect. The plan itself is a new workspace file and may contain confidential project details; review it before sharing or staging.
+
+After reading the result, point a new run at the exact artifact. No extra goal text is necessary:
+
+```text
+/loop start --from=PLAN.md
+/loop start DESIGN-3.md
+```
+
+A source-only start requests implementation, repository conventions, appropriate tests and independent review, without publishing or committing. `--from="docs/My brief.md"` works with spaces. Extra goal text still sets your own instructions. No file is implicitly selected. A plan is a snapshot, not a live link or inherited permission: to check a changed ticket as well, supply it explicitly, e.g. `/loop start --from=PLAN.md --from=https://example.atlassian.net/browse/APP-123`. A supplied URL selects linked intake. Use only approved providers and workspaces.
 
 A rejected exact-text edit of the run’s own draft can recover after a full read confirms the pre-edit file hash. Pi must use a corrected targeted edit, not replay the rejected patch or replace the draft. Incomplete readback after a design edit triggers a read-only verification pass, not another rewrite. `/loop resume` returns older mistaken “GAP: none” revisions to independent review of the existing file. It does not approve the old verdict or enable research retroactively.
 
@@ -36,7 +57,7 @@ Research can use quoted phrases and bounded named terms from inspected public pa
 Start Pi in the project repository and replace `<TICKET_URL>` with the direct HTTPS link to the work item:
 
 ```text
-/loop start Implement <TICKET_URL>. Read the ticket and its acceptance criteria. Follow the repository's existing architecture, conventions, and AGENTS.md instructions. Make the smallest complete change that satisfies the requirements. Add or update appropriate automated tests, run relevant existing tests, and review the final diff against the original ticket. Do not introduce unrelated changes, commit, push, deploy, or modify the sprint board.
+/loop start <TICKET_URL>
 ```
 
 For private boards, sign in first using the Chrome session Pi can access through Chrome DevTools. GitHub issues and pull requests can also be read through an authenticated `gh` CLI. Do not put credentials in the URL or prompt.
@@ -55,7 +76,7 @@ To update, pause any active run, exit Pi and run:
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.5.0; validator: 4.5.0`. Updating doesn't resume anything. Don't load two copies of the extension.
+Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.6.0; validator: 4.6.0`. Updating doesn't resume anything. Don't load two copies of the extension.
 
 **Existing checkpoints keep their workflow.** `/loop resume` preserves the board, proof and unresolved effects of older runs. It does not convert unfinished work to success or silently drop requirements. A new workspace goal uses direct mode by default. `/loop stop` ends a run permanently; do not use it just to update.
 

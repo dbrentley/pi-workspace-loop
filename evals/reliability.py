@@ -418,6 +418,7 @@ def run(case):
                     goal += ' Run check.cjs.'
                 if case == 'workspace':
                     goal += ' Do not publish or change files outside this workspace.'
+                if case=='direct_source':goal='/loop start --iterations=6 --from=RULES.md'
                 if case=='direct_code':goal+=' Also create calendar.cjs to display the same month.'
                 if case=='direct_tabs':goal+=' Test the offline browser controls. Remove your own unnecessary temporary artifacts.'
                 if case not in DIRECT: goal=goal.replace('/loop start ', '/loop start --board ')
@@ -469,7 +470,7 @@ def run(case):
                             assert server.traceOK and server.liveOK and any(p['kind']=='browser' for p in s['finalResult']['proof']), (msg,server.traceOK,server.liveOK)
                         if case=='direct_code':
                             assert s['phase']=='complete' and server.challenged and server.review_gap and any(p['kind']=='execution' for p in s['workflow']['tasks'][0]['proof']), (msg,s['next'],server.trace)
-                        assert s['phase']=='complete' and calendar.read_text()=='July' and s['i']=={'direct_code':4,'direct_tabs':2,'direct':2,'direct_partial':3,'direct_fix':4}[case], (msg,s['next'],server.trace)
+                        assert s['phase']=='complete' and calendar.read_text()=='July' and s['i']=={'direct_source':2,'direct_code':4,'direct_tabs':2,'direct':2,'direct_partial':3,'direct_fix':4}[case], (msg,s['next'],server.trace)
                         assert sum(k=='review-passed' for k,_ in log)==1 and s['finalResult']['proof']
                         assert 'Calendar saved and checked.' in msg and 'Confirmed July against the source.' in msg and 'file:' in msg and '/calendar.txt' in msg and 'Receipts:' not in msg, msg
                         if case=='direct':
@@ -588,7 +589,7 @@ def run(case):
                 server.shutdown()
 
 
-DIRECT=('direct_churn','direct_code','direct_large','direct_tabs','direct','direct_partial','direct_fix','direct_empty')
+DIRECT=('direct_source','direct_churn','direct_code','direct_large','direct_tabs','direct','direct_partial','direct_fix','direct_empty')
 if __name__ == '__main__':
     for name in [*DIRECT,*NATIVE, 'steer', 'absent', 'partial', 'mandatory', 'transport', 'redirect', 'detour']:
         run(name)

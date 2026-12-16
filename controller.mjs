@@ -61,6 +61,7 @@ import {
   codeObservation,
 } from './recovery.mjs';
 import { restoreLeads } from './public-leads.mjs';
+import { planningScope } from './planning.mjs';
 import { reviewStamp } from './design.mjs';
 import { begin, checkpointView, continueRun, revise } from './commands.mjs';
 import { iterationPrompt } from './prompts.mjs';
@@ -105,7 +106,7 @@ import {
 } from './research.mjs';
 import { calcName, calcTool } from './calculation.mjs';
 import { investigationHint } from './investigation.mjs';
-const controllerVersion = '4.5.0';
+const controllerVersion = '4.6.0';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -266,14 +267,18 @@ export function registerLoop(pi, openStore = store) {
     if (s.phase === 'active') schedule();
     else {
       cancel();
-      if (s.phase === 'complete' && s.goalLoop && pi.sendMessage) {
+      if (s.phase === 'complete' && (s.goalLoop || s.design?.stage === 'ready') && pi.sendMessage) {
         // A notification isn't part of the conversation. Append the handoff
         // only after successful settlement, without dispatching another turn.
         try {
           pi.sendMessage(
             {
               customType: 'loop-result',
-              content: goalCard(s, ctx.cwd, true, false) + '\n\nEvidence details: /loop results',
+              content:
+                (s.goalLoop
+                  ? goalCard(s, ctx.cwd, true, false)
+                  : [s.next, s.reason, usageLine(s.usage)].filter(Boolean).join('\n\n')) +
+                '\n\nEvidence details: /loop results',
               display: true,
             },
             { triggerTurn: false },
@@ -1139,7 +1144,7 @@ export function registerLoop(pi, openStore = store) {
       return;
     }
     if (webMode(s) && name.startsWith(browser) && e.isError) turn.accessError = true;
-    if ((webMode(s) || s.workflow) && name === browser + 'new_page') {
+    if ((webMode(s) || s.workflow || s.design?.plan) && name === browser + 'new_page') {
       recordPage(e, pages);
       if (!scoped || !turn.tabCall || e.parentToolCallId !== turn.tabCall) return;
     }
@@ -1283,7 +1288,7 @@ export function registerLoop(pi, openStore = store) {
       if (localRead || observation?.name) r.name = 'codemode';
       if (active && r.subject && r.fullRead)
         turn.inspectedFiles = [...new Set([...(turn.inspectedFiles || []), r.subject])].slice(-12);
-      if (s.workflow) markSource(s, e, r, pages, ctx.cwd);
+      if (s.workflow || s.design?.plan) markSource(planningScope(s), e, r, pages, ctx.cwd);
       if (!unresolved(s)) turn.inspectFirst = false;
       if (s.design) r.designOffset = input?.offset ?? 1;
       if (active && turn.activation && turn.version === (s.goalVersion || 0))
@@ -1414,7 +1419,7 @@ export function registerLoop(pi, openStore = store) {
   });
   pi.registerCommand('loop', {
     description:
-      'start [--web-only|--board] [--iterations=N] [--minutes=M] GOAL | design [--research] [--from=FILE] IDEA | status | results | history | pause | resume [--until-done] [clarification] | stop',
+      'start [--web-only|--board] [--iterations=N] [--minutes=M] [--from=FILE] [GOAL] | plan [--from=FILE] [TASK or URL] | design [--research] [--from=FILE] IDEA | status | results | history | pause | resume [--until-done] [clarification] | stop',
     handler: async (args, c) => {
       ctx = c;
       const [, cmd = '', text = ''] = args.trim().match(/^(\S+)(?:\s+([\s\S]*))?$/) || [];
@@ -1448,8 +1453,8 @@ export function registerLoop(pi, openStore = store) {
             true,
           );
         }
-        if (!['start', 'design', 'resume'].includes(cmd))
-          throw Error('Use /loop design, start, status, results, history, pause, resume or stop.');
+        if (!['start', 'design', 'plan', 'resume'].includes(cmd))
+          throw Error('Use /loop design, plan, start, status, results, history, pause, resume or stop.');
         if (cmd === 'resume' && s?.phase === 'paused' && !c.isIdle()) {
           const session = epoch,
             id = s.id,

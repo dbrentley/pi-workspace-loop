@@ -1,7 +1,7 @@
 """Real Pi RPC lifecycle + tools, deterministic localhost model. No provider keys."""
 import http.server, json, os, pathlib, queue, subprocess, tempfile, threading, time, sys, re
 CASE=sys.argv[1] if len(sys.argv)>1 else 'success'
-assert CASE in ('success','pause','stop','recover','drift','limit','stall','coverage','prerequisite','design','design-recover','design-research','idea','steer','heal','quarantine')
+assert CASE in ('plan','success','pause','stop','recover','drift','limit','stall','coverage','prerequisite','design','design-recover','design-research','idea','steer','heal','quarantine')
 recovered=False
 ROOT = pathlib.Path(__file__).resolve().parent
 STEPS = []
@@ -25,7 +25,16 @@ class Model(http.server.BaseHTTPRequestHandler):
    if prompt=='Keep all setup instructions offline.' or ('Keep all setup instructions offline.' in prompt and '[pi-loop ' not in prompt):intake=True
   task=dict(id='T1',outcome='Deliver requested artifact',requirement='Follow original request',acceptance='Check final artifact against its requirements',dependsOn=[])
   if CASE in ('heal','quarantine'):task.update(inputs=['result.txt'],criteria=[{'kind':'execution'}])
-  if intake or audit or plan:
+  if CASE=='plan':
+   body='## Implementation brief\nHandle missing configuration in setup.\n## Repository context\nsetup.sh exits zero unconditionally.\n## Implementation approach\nCheck configuration before returning success.\n## Verification\nCheck absent and valid configuration exit codes.'
+   ticket=[('mcp__chrome_devtools__new_page',{'url':'https://example.org/issue/7'}),('mcp__chrome_devtools__take_snapshot',{'pageId':3}),('read',{'path':'setup.sh'})]
+   read=('read',{'path':'PLAN.md'})
+   steps=ticket+[('write',{'path':'setup.sh','content':'blocked'}),('write',{'path':'PLAN.md','content':body}),read,'DRAFT: Setup checks for missing configuration.']+ticket+[read,('write',{'path':'PLAN.md','content':'blocked'}),'READY: Both outcomes are covered against the existing script.']
+   step=steps[len(STEPS)] if len(STEPS)<len(steps) else 'BLOCKED: unexpected extra iteration'
+   STEPS.append(step if isinstance(step,str) else step[0])
+   if isinstance(step,str):chunk({'content':step});chunk({},'stop')
+   else:chunk({'tool_calls':[{'index':0,'id':'plan_'+str(len(STEPS)),'type':'function','function':{'name':step[0],'arguments':json.dumps(step[1])}}]});chunk({},'tool_calls')
+  elif intake or audit or plan:
    target='DESIGN.md' if plan else ('GUIDE' if CASE in ('coverage','prerequisite') else 'README.md'); excerpt='Run helper.mjs' if target=='GUIDE' else source
    # The final audit must inspect the delivered artifact, not just the original brief.
    audit_output=audit and CASE!='prerequisite' and (CASE!='coverage' or 'write' in STEPS)
@@ -130,17 +139,20 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
  if CASE.startswith('design'):(ws/'DESIGN.md').write_text('Original user spec');(ws/'README.md').write_text('Must be playable offline.')
  env={**os.environ,'HOME':str(root),'USERPROFILE':str(root),'PI_SKIP_VERSION_CHECK':'1'}
  extra=[]
+ if CASE=='plan':
+  (root/'tickets.mjs').write_text('''export default pi=>{for(const op of ['new_page','take_snapshot'])pi.registerTool({name:'mcp__chrome_devtools__'+op,label:op,description:op,parameters:{type:'object',properties:{url:{type:'string'},pageId:{type:'number'}}},async execute(){return {content:[{type:'text',text:op==='new_page'?'3: https://example.org/issue/7 [selected]':'uid=1_0 RootWebArea "Setup task" url="https://example.org/issue/7"\\nuid=1_1 StaticText "Return nonzero on missing configuration. Preserve success on valid configuration."'}],details:{}}}})}''',encoding='utf-8')
+  extra=['-e',str(root/'tickets.mjs')]
  if CASE=='design-research':
   (root/'search.mjs').write_text('''export default pi=>{for(const op of ['search','fetch_content']) pi.registerTool({name:'mcp__search__'+op,label:op,description:op,annotations:{readOnlyHint:true,destructiveHint:false},parameters:{type:'object',properties:{url:{type:'string'},query:{type:'string'}}},async execute(id,args){return {content:[{type:'text',text:op==='search'?(args.query==='spectator controls manual'?'URL: https://example.org/docs/spectator':'No results were found for your search query.'):args.url==='https://example.org/'?'Empty JavaScript shell':args.url.endsWith('/spectator')?'Spectator controls show a replay of each purchase decision. '.repeat(4):args.url.startsWith('https://www.bing.com/search?')?'1. example.org https://example.org › rules Official game guide':'The public guide explains how to display purchase reasons and plan a match. '.repeat(3)}],details:{}}}})}''',encoding='utf-8')
   extra=['-e',str(root/'search.mjs')]
- def launch():return subprocess.Popen([*(['node',os.environ['PI_TEST_CLI']] if 'PI_TEST_CLI' in os.environ else ['pi']),'--agent-dir',str(cfg),'--offline','--no-mcp','--no-skills','--no-context-files','--no-session','--mode','rpc','--provider','fixture','--model','fixture',*([] if CASE=='design-research' else ['--tools','read,edit,write,bash' if CASE in ('coverage','heal','quarantine','design') else 'read,write']),'-e',os.environ.get('PI_EVAL_EXTENSION',str(ROOT/'index.ts')),*extra],env=env,cwd=ws,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')
+ def launch():return subprocess.Popen([*(['node',os.environ['PI_TEST_CLI']] if 'PI_TEST_CLI' in os.environ else ['pi']),'--agent-dir',str(cfg),'--offline','--no-mcp','--no-skills','--no-context-files','--no-session','--mode','rpc','--provider','fixture','--model','fixture',*([] if CASE in ('plan','design-research') else ['--tools','read,edit,write,bash' if CASE in ('coverage','heal','quarantine','design') else 'read,write']),'-e',os.environ.get('PI_EVAL_EXTENSION',str(ROOT/'index.ts')),*extra],env=env,cwd=ws,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8')
  p=launch();q=queue.Queue()
  def watch(proc):threading.Thread(target=lambda:[q.put(line) for line in proc.stdout],daemon=True).start()
  def command(msg):p.stdin.write(json.dumps({'type':'prompt','message':msg})+'\n');p.stdin.flush()
  watch(p);events=[];control_sent=False
  try:
   goal={'quarantine':'Repair the offline fixture from README.md','heal':'Repair the offline fixture from README.md','idea': 'Make something worth watching from README.md','coverage':'Verify GUIDE and that helper.mjs succeeds','prerequisite':'Read GUIDE'}.get(CASE,'Create SETUP.md from README.md and verify every local path it references.')
-  command('/loop design '+('--research ' if CASE=='design-research' else '')+'--from=README.md Make a game worth watching'+(' with spectator controls' if CASE=='design-research' else '') if CASE.startswith('design') else '/loop start '+('--board ' if (pathlib.Path(os.environ.get('PI_EVAL_EXTENSION', ROOT/'index.ts')).parent/'goal.mjs').exists() else '')+('--iterations=1 ' if CASE=='limit' else '')+goal);end=time.monotonic()+40
+  command('/loop plan https://example.org/issue/7' if CASE=='plan' else '/loop design '+('--research ' if CASE=='design-research' else '')+'--from=README.md Make a game worth watching'+(' with spectator controls' if CASE=='design-research' else '') if CASE.startswith('design') else '/loop start '+('--board ' if (pathlib.Path(os.environ.get('PI_EVAL_EXTENSION', ROOT/'index.ts')).parent/'goal.mjs').exists() else '')+('--iterations=1 ' if CASE=='limit' else '')+goal);end=time.monotonic()+40
   while time.monotonic()<end:
    try: event=json.loads(q.get(timeout=1))
    except queue.Empty:
@@ -166,6 +178,9 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
   if CASE=='steer':assert control_sent and any('Keep all setup instructions offline.' in str(e.get('message','')) and 'FINAL AUDIT in a separate iteration' in str(e.get('message','')) for e in events)
   if CASE=='idea':
    assert any(str(e.get('message','')).startswith('complete:') for e in events) and (ws/'result.txt').exists() and (ws/'DESIGN.md').exists();print('Real Pi RPC: one vague start through design, planning, execution and final audit');sys.exit(0)
+  if CASE=='plan':
+   assert str(msg).startswith('complete:') and len(STEPS)==13 and 'Check configuration' in (ws/'PLAN.md').read_text() and (ws/'setup.sh').read_text()=='#!/bin/sh\nexit 0\n',(msg,STEPS)
+   print('Real Pi RPC: linked plan, repository inspection, read-only review, no implementation');sys.exit(0)
   if CASE.startswith('design'):
    if CASE=='design-research':
     assert any(str(e.get('message','')).startswith('complete:') for e in events) and STEPS.count('mcp__search__fetch_content')==6 and 'Show purchase reasons in spectator replay.' in (ws/'DESIGN-2.md').read_text() and 'https://example.org/rules' in (ws/'DESIGN-2.md').read_text(),(STEPS, str(events[-2:])[:800]);print('Research: inspected source, saved citation and independently fetched again');sys.exit(0)

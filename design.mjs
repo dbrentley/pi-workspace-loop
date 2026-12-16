@@ -8,6 +8,7 @@ import {checkCitations,researchPrompt,researchHint} from './research.mjs';
 import {broadenDraft} from './investigation.mjs';
 import {designFindings,findingSummary,outstanding,quantitativeReview} from './completion.mjs';
 
+import {planSections,planPrompt,planGap,inspectProject} from './planning.mjs';
 const sections=['Requirements','Assumptions','Behavior','Acceptance criteria','Out of scope'];
 const normalize=s=>s.replace(/\r\n/g,'\n');
 const revisionOf=s=>hash(normalize(s).trim().replace(/\s+/g,' '));
@@ -23,8 +24,8 @@ export function referencedSources(idea){
  return [...idea.matchAll(re)].map(m=>m[1]||m[2]||m[3]);
 }
 export function designSources(cwd,sources){return [...new Set(sources.map(raw=>{const key=localPath(raw,cwd);if(!key)throw Error('Design source must be inside this workspace.');safeFile(cwd,key);return key}))]}
-export function newDesign(cwd,sources=[]){
- let file='DESIGN.md';for(let n=2;stat(path.join(cwd,file));n++)file=`DESIGN-${n}.md`;
+export function newDesign(cwd,sources=[],prefix='DESIGN'){
+ let file=prefix+'.md';for(let n=2;stat(path.join(cwd,file));n++)file=`${prefix}-${n}.md`;
  return {file,sources:designSources(cwd,sources),stage:'draft',claimed:false,revisions:[],gap:null};
 }
 function designPath(cwd,raw){
@@ -33,6 +34,11 @@ function designPath(cwd,raw){
 }
 export function designGate(s,e,cwd,seen){
  const d=s.design,key=designPath(cwd,e.input?.path),target=localPath(d.file,cwd);
+ if(d.plan){
+  if(['read','ls','grep','find'].includes(e.toolName)&&!(e.toolName==='read'&&key===target))return inspectProject(e,cwd);
+  if(!['read','write','edit'].includes(e.toolName))return 'Planning only: inspect repository files and supplied tickets. Only the plan may change.';
+  if(e.toolName==='write'&&!d.claimed){const gap=planGap(d,seen,cwd);if(gap)return gap}
+ }
  if(!['read','write','edit'].includes(e.toolName))return 'Design only: use read, write or edit on the specification; no shell, prototype or implementation.';
  if(!key)return 'Design mode only uses regular workspace files.';
  try{
@@ -64,7 +70,7 @@ function readback(cwd,file,seen){
  if(!textCoverage(matching,body).complete)return null;
  return body.trim()?{body,reads:matching}:null;
 }
-function missingSections(body){
+function missingSections(body,sections){
  const found=new Set(),known=new Set(sections.map(x=>x.toLowerCase()));let section=null,level=0,inFence=false;
  for(const line of body.split('\n')){
   if(/^\s*(```|~~~)/.test(line)){inFence=!inFence;continue}if(inFence)continue;
@@ -74,6 +80,7 @@ function missingSections(body){
 }
 export function designPrompt(s){
  const d=s.design;
+ if(d.plan)return planPrompt(s);
  if(d.research&&!d.research.pages.length)return `[pi-loop ${s.id} ${s.i}]\nDESIGN ONLY — RESEARCH\nPublic idea: ${s.goal}\n${researchPrompt(s)}\nFirst retrieve a substantive public page. Do not write a draft or attempt a QUOTE yet. After a successful fetch continue in this turn: read the named inputs, draft ${d.file}, include ## Sources and read the saved spec.\n${d.sources.length?'Required inputs: '+JSON.stringify(d.sources):''}\nRequired headings: ${sections.join('; ')}. Separate requirements and assumptions. No implementation or shell. Only AFTER saving and rereading finish with DRAFT: what the specification covers. The controller binds the read automatically.`;
  const task=d.readbackOnly?`READBACK ONLY. Do not edit or rewrite. Use read({path:"${d.file}"}) without a limit. If truncated, follow the indicated offsets to the end. Report what is already saved. The controller checks the readback.`:{draft:d.claimed?`Read the existing ${d.file} first. Preserve the draft. Address only the outstanding checkpoint issue; do not regenerate the document.`:`Draft ${d.file}. Separate the user's requirements from your defaults. Make reasonable reversible decisions instead of asking for preferences.`,review:`Inspect ${d.file} as the implementer. Do NOT edit. Challenge it against the idea, sources, clarifications, edge cases, scope, and observable acceptance criteria. If build-ready now, stop; do not manufacture a flaw. Otherwise give one GAP covering ALL material unresolved decisions and consequences, not just the first. Recheck the entire contract after repairs.`,revise:`Read ${d.file}, then resolve this specific gap: ${d.gap}. Change the spec, not the implementation. Do not grow the feature list unless necessary.`}[d.stage];
  const result={draft:'DRAFT: what the first version specifies',review:'READY: why the behavior can be implemented and checked',revise:'REVISED: how the change resolves the reported gap'}[d.stage];
@@ -120,8 +127,8 @@ function reviewHandoff(s,seen,cwd,entry){
 }
 function decision(s,last,seen,cwd,bank){
  last=last.trim().replace(/^```(?:text|markdown)?\s*\n?([\s\S]*?)\n?```$/i,'$1').trim();
- const d=s.design,base={scope:'Design document only: '+d.file,criteria:'A spec reviewed against the original idea, with observable acceptance criteria.',plan:'Draft, challenge in a separate read-only turn, revise concrete gaps, and review again.'};
- const blocked=last.match(/^BLOCKED:\s*([^\n]+)$/i);if(blocked)return {r:{...base,state:'blocked',action:'Design needs user input',next:clean(blocked[1]),checks:[]}};
+ const d=s.design,base={scope:(d.plan?'Technical plan only: ':'Design document only: ')+d.file,criteria:d.plan?'Implementation plan reviewed against the requirements and repository.':'A spec reviewed against the original idea, with observable acceptance criteria.',plan:'Draft, challenge in a separate read-only turn, revise concrete gaps, and review again.'};
+ const blocked=last.match(/^BLOCKED:\s*([^\n]+)$/i);if(blocked)return {r:{...base,state:'blocked',action:d.plan?'Planning needs user input':'Design needs user input',next:clean(blocked[1]),checks:[]}};
  const verdicts=[...last.matchAll(/^(DRAFT|GAP|READY|REVISED|BLOCKED):[ \t]*(.*)$/gim)];
  if(verdicts.length>1)throw Error('Conflicting verdicts. Give one decision for this stage.');
  const m=verdicts[0];
@@ -156,7 +163,8 @@ function decision(s,last,seen,cwd,bank){
  delete d.readbackOnly;
  if(d.stage==='review')for(const source of d.sources){if(!readback(cwd,source,seen))throw Error('Review the current input spec too: '+source)}
  const cited=tag!=='GAP'?checkCitations(s,current.body,bank):undefined;
- const missing=missingSections(current.body);if(missing.length&&tag!=='GAP')throw Error('Missing nonempty Markdown sections: '+missing.join(', '));
+ if(d.plan&&tag==='READY'){const gap=planGap(d,seen,cwd);if(gap)throw Error(gap)}
+ const missing=missingSections(current.body,d.plan?planSections:sections);if(missing.length&&tag!=='GAP')throw Error('Missing nonempty Markdown sections: '+missing.join(', '));
  const contentLines=current.body.split('\n').filter(line=>line.trim()&&!/^\s*#/.test(line));
  const lineKey=line=>hash(line.trim().replace(/\s+/g,' '));
  if(automatic){
@@ -209,7 +217,7 @@ function decision(s,last,seen,cwd,bank){
  const stage=tag==='GAP'?'revise':tag==='READY'?'ready':'review';
  const review=stage==='review'&&cited?{research:{...d.research,reviewUrls:cited.map(p=>p.url)}}:{};
  const gap=tag==='GAP'?summary:tag==='READY'?null:d.gap;
- const next=tag==='GAP'?summary:tag==='READY'?`Design ready: ${d.file}. Implementation was not started. If approved: /loop start Build the product described in ${d.file}`:`Independently review ${d.file} against the original idea and constraints.${guidance?' Check these potential defects: '+guidance:''}${lens?' '+lens:''}`;
+ const next=tag==='GAP'?summary:tag==='READY'?`${d.plan?'Plan':'Design'} ready: ${d.file}. Implementation was not started. If approved: /loop start --from=${d.file}`:`Independently review ${d.file} against ${d.plan?'the ticket and actual repository':'the original idea and constraints'}.${guidance?' Check these potential defects: '+guidance:''}${lens?' '+lens:''}`;
  return {r:{...base,state:tag==='READY'?'done':'more',action:summary,next,checks:[{tool:'read',id:hit.digest,match:quote,note:'Inspected '+d.file+' for '+tag.toLowerCase()}]},update:{...d,...review,stage,gap,reviewLines:tag==='GAP'?contentLines.map(lineKey):null,gapLines:tag==='GAP'&&!automatic?contentLines.filter(l=>l.includes(quote)).map(lineKey):null,revisions:d.revisions.includes(rev)?d.revisions:[...d.revisions,rev]}};
 }
 export function finishDesign(s,last,seen,cwd,yielding=false,entry){
@@ -245,7 +253,7 @@ export function finishDesign(s,last,seen,cwd,yielding=false,entry){
   if(repairOnly)s.design.readbackRedirected=true;
   finish(s,null,seen,{repairOnly:repairOnly||advanced||review?.advanced});s.next=error.message;
   if(review&&!last?.trim())s.next=review.missing.length?'Continue review. Fetch only outstanding citations: '+JSON.stringify(review.missing):'Source checks retained. Finish the independent assessment and give READY or GAP. No need to repeat completed calculations.';
-  if(s.phase==='paused'&&s.stalls>=4)s.reason='Design verification stalled: '+s.next;return;
+  if(s.phase==='paused'&&s.stalls>=4)s.reason=(d.plan?'Plan':'Design')+' verification stalled: '+s.next;return;
  }
  if(result.redirect){finish(s,null,seen,{repairOnly:true});s.next=result.redirect;return}
  const before=s.actions;finish(s,result.r,seen,{cwd,webOnly:true,verifiedTransition:!!result.update});

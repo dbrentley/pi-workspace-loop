@@ -21,7 +21,22 @@ export function iterationPrompt(s, turn, cwd) {
     return `[pi-loop ${s.id} ${s.i}]\n${playbook('recovery')}\n${opaqueLabel(s)}\nPending files: ${JSON.stringify(s.pendingEffects.paths)}. End with a short plain-text finding. The checkpoint tool is unavailable during this inspection.`;
   let prompt;
   if (s.design) {
-    prompt = designPrompt(s) + '\n' + playbook('design');
+    prompt =
+      designPrompt(s) +
+      (s.design.plan
+        ? ''
+        : '\n' +
+          playbook('design') +
+          '\nLead the document with a concise implementation brief: what to build, intended experience, constraints, quality goals and how to demonstrate success. Make it usable without extra build instructions.');
+    if (s.design.plan && turn.pages?.size) {
+      const open = [...turn.pages].filter(([, url]) =>
+        s.design.plan.links.some((x) => new URL(x.ref).href === url),
+      );
+      if (open.length)
+        prompt +=
+          '\nReuse these supplied ticket pages with a fresh take_snapshot({pageId}) before opening another: ' +
+          JSON.stringify(open);
+    }
     if (s.design.stage === 'review' && turn.seen?.length && !turn.inspectFirst) {
       const subjects = [
         ...new Set(turn.seen.filter((r) => r.kind === 'read' && r.subject).map((r) => r.subject)),
@@ -44,7 +59,7 @@ export function iterationPrompt(s, turn, cwd) {
   } else if (s.goalLoop) prompt = goalPrompt(s, turn, cwd);
   else if (s.workflow) prompt = flowPrompt(s, webMode(s) ? webPrompt(s) : '', cwd, turn.native);
   else prompt = webMode(s) ? webPrompt(s) : legacyPrompt(s);
-  if (s.design || (!webMode(s) && ['execute', 'audit'].includes(s.workflow?.stage))) {
+  if (!s.design?.plan && (s.design || (!webMode(s) && ['execute', 'audit'].includes(s.workflow?.stage)))) {
     const guide = qualityGuide(s, turn, cwd);
     if (guide) prompt += '\n' + guide;
   }

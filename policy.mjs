@@ -3,6 +3,7 @@
 import { consequential } from './core.mjs';
 import { duplicate, localPath } from './verification.mjs';
 import { webMode, webAllowed } from './web.mjs';
+import { planAccess } from './planning.mjs';
 import { designGate } from './design.mjs';
 import { researchGate, researchTool } from './research.mjs';
 import { flowGate, inspectAllowed } from './workflow.mjs';
@@ -121,7 +122,9 @@ export function policy(s, e, ctx, turn, tools, managedChild = false) {
       known?.readOnlyHint === true &&
       known?.destructiveHint !== true &&
       !input.filePath);
+  const planLink = planAccess(s, e, pages, inspectAllowed);
   const browsing =
+    planLink ||
     localRead ||
     browserRead ||
     (webMode(s) && webAllowed(e, pages)) ||
@@ -183,8 +186,11 @@ export function policy(s, e, ctx, turn, tools, managedChild = false) {
       );
   }
   if (s.design) {
-    const reason =
-      s.design.research && researchTool(name) ? researchGate(s, e, turn, known) : designGate(s, e, cwd, seen);
+    const reason = planLink
+      ? undefined
+      : s.design.research && researchTool(name)
+        ? researchGate(s, e, turn, known)
+        : designGate(s, e, cwd, seen);
     if (reason) return block(reason);
     if (turn.batchMayMutate || (['edit', 'write'].includes(name) && turn.batchCalls))
       return block('Design mutations must run alone; issue a separate read afterwards.');
