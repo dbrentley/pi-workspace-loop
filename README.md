@@ -12,7 +12,9 @@ Use one command at a time. `/loop design` ends with a reviewed specification, no
 
 A rejected exact-text edit of the run’s own draft can recover after a full read confirms the pre-edit file hash. Pi must use a corrected targeted edit, not replay the rejected patch or replace the draft. Incomplete readback after a design edit triggers a read-only verification pass, not another rewrite. `/loop resume` returns older mistaken “GAP: none” revisions to independent review of the existing file. It does not approve the old verdict or enable research retroactively.
 
-**Adaptive design and engineering.** No extra command, ticket, or report. Pi is guided to investigate decisions that affect the outcome, compare alternatives when useful, and challenge assumptions against a real user journey or failure case. In design, `loop_calc` supports local arithmetic and combinations without scripts or file access. Direct implementation can get a focused behavior-check follow-up if only static evidence exists; this does not grant permission to run anything. Independent review checks changed code, not just the documentation. Simple edits stay narrow.
+**Adaptive design and engineering.** No extra command, ticket, or report. Pi is guided to investigate decisions that affect the outcome, compare alternatives when useful, and challenge assumptions against a real user journey or failure case. In design, `loop_calc` supports local arithmetic, combinations and sampling without replacement, without scripts or file access. For example, `{"expressions":["sample 100 10 5000 0 2 5"]}` checks two marked items, paying 0, 2 or 5 by hit count, and estimates the standard error over 5,000 independent trials. Direct implementation can get a focused behavior-check follow-up if only static evidence exists; this does not grant permission to run anything. Independent review checks changed code, not just the documentation. Simple edits stay narrow.
+
+**Finish the requested scope.** Review checks the whole result again after a repair. Explicit unfinished decisions can send an apparently ready spec back for revision. Direct work and review also challenge admissions of deferral. Resolve required values, examples and checks now; keep optional enhancements and user exclusions separate. These checks are heuristics, not proof of completeness. Unavailable sources, missing authority and genuinely implementation-dependent checks remain distinct from work Pi can finish now.
 
 **Optional public research for design** (offline by default):
 
@@ -49,7 +51,7 @@ To update, pause any active run, exit Pi and run:
 pi update git:github.com/dbrentley/pi-workspace-loop
 ```
 
-Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.3.2; validator: 4.3.2`. Updating doesn't resume anything. Don't load two copies of the extension.
+Start a fresh Pi session in the original workspace. `/loop status` should show `Controller: 4.4.0; validator: 4.4.0`. Updating doesn't resume anything. Don't load two copies of the extension.
 
 **Existing checkpoints keep their workflow.** `/loop resume` preserves the board, proof and unresolved effects of older runs. It does not convert unfinished work to success or silently drop requirements. A new workspace goal uses direct mode by default. `/loop stop` ends a run permanently; do not use it just to update.
 

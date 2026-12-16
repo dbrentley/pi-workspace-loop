@@ -52,10 +52,13 @@ class Model(http.server.BaseHTTPRequestHandler):
    spec='# Signal Keep\n## Requirements\nWatch the bot offline.\n## Assumptions\nOne map.\n## Behavior\nThe bot chooses a tower.\n## Acceptance criteria\nInspect one wave.\n## Out of scope\nMultiplayer.\n'; revised=spec.replace('The bot chooses a tower.','Show the purchase reason.'); file='DESIGN-2.md'; read=('read',{'path':file}); src=('read',{'path':'README.md'});
    steps=[('write',{'path':'index.html','content':'NOT ALLOWED'}),src,('write',{'path':file,'content':spec}),read,'DRAFT: Specifying the offline match.\nQUOTE: Watch the bot offline.',src,read,'GAP: Spectators cannot tell why a purchase happened.\nQUOTE: The bot chooses a tower.',read,('write',{'path':file,'content':revised}),read,'REVISED: Added a visible reason.\nQUOTE: Show the purchase reason.',src,read,'READY: Behaviors are specified for the offline implementation.\nQUOTE: Show the purchase reason.']
    if CASE=='design':
-    patch={'oldText':'The bot chooses a tower.','newText':'Show the purchase reason.'}
-    steps[9:10]=[('edit',{'path':file,'edits':[patch,{'oldText':'Missing phrase.','newText':'Not applied.'}]}),'The edit failed.',read,('edit',{'path':file,'edits':[patch]})]
-    if len(STEPS)==11:assert 'prior exact-text edit was rejected' in prompt,prompt[-1200:]
-    if len(STEPS)==12:assert 'The bot chooses a tower.' in str(msgs[-1]),str(msgs[-1])[:300]
+    incomplete='The bot chooses a tower. Required purchase explanations remain provisional.'
+    steps[2]=('write',{'path':file,'content':spec.replace('The bot chooses a tower.',incomplete)})
+    steps[7]='READY: Looks ready.\nQUOTE: Watch the bot offline.'
+    if len(STEPS)==8:assert 'Resolve before approval:' in prompt and 'Finish outstanding' in prompt,prompt[-700:]
+    patch={'oldText':incomplete,'newText':'Show the purchase reason.'}
+    steps[9:10]=[('edit',{'path':file,'edits':[patch,{'oldText':'Missing phrase.','newText':'Not applied.'}]}),('edit',{'path':file,'edits':[patch]})]
+    if len(STEPS)==10:assert 'No changes applied' in str(msgs[-1]),str(msgs[-1])[:300]
    step=None if CASE=='design-research' else steps[len(STEPS)]
    if CASE=='design-research':
     url='https://example.org/rules';fetch=('mcp__search__fetch_content',{'url':url})
@@ -165,7 +168,7 @@ with tempfile.TemporaryDirectory(prefix='pi-loop-demo-') as tmp:
    if CASE=='design-research':
     assert any(str(e.get('message','')).startswith('complete:') for e in events) and STEPS.count('mcp__search__fetch_content')==6 and 'Show purchase reasons in spectator replay.' in (ws/'DESIGN-2.md').read_text() and 'https://example.org/rules' in (ws/'DESIGN-2.md').read_text(),(STEPS, str(events[-2:])[:800]);print('Research: inspected source, saved citation and independently fetched again');sys.exit(0)
    if CASE=='design-recover':assert recovered and control_sent
-   assert any(str(e.get('message','')).startswith('complete:') for e in events);assert STEPS.count('report')==(5 if CASE=='design' else 4);assert (ws/'DESIGN.md').read_text()=='Original user spec' and (ws/'README.md').read_text()=='Must be playable offline.';assert 'Show the purchase reason.' in (ws/'DESIGN-2.md').read_text();assert sorted(p.name for p in ws.iterdir())==['DESIGN-2.md','DESIGN.md','README.md','setup.sh'];print('Real Pi RPC:',CASE,'draft, review, revision and final review; protected existing files, no implementation');sys.exit(0)
+   assert any(str(e.get('message','')).startswith('complete:') for e in events);assert STEPS.count('report')==4;assert (ws/'DESIGN.md').read_text()=='Original user spec' and (ws/'README.md').read_text()=='Must be playable offline.';assert 'Show the purchase reason.' in (ws/'DESIGN-2.md').read_text();assert sorted(p.name for p in ws.iterdir())==['DESIGN-2.md','DESIGN.md','README.md','setup.sh'];print('Real Pi RPC:',CASE,'draft, review, revision and final review; protected existing files, no implementation');sys.exit(0)
   if CASE in ('coverage','prerequisite'):
    if os.environ.get('PI_EVAL_COMPARE')=='1':
     phases=[e['message'].split(':',1)[0] for e in events if isinstance(e.get('message'),str) and e['message'].startswith(('complete:','paused:','active:'))]

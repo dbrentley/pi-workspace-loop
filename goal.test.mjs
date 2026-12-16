@@ -14,6 +14,20 @@ import { version } from './evidence.mjs';
 import { guidance } from './progress.mjs';
 import { projectLoopContext } from './context.mjs';
 import { resultsText, goalCard } from './results.mjs';
+test('deferral admitted at readiness or independent approval returns to work rather than completing', (t) => {
+  const { s, step, read } = fixture(t, 'Create calendar.txt.');
+  const submit = (text) => step(text, [read('calendar.txt')]);
+  submit('Required formatting deferred to a follow-up.\nREADY');
+  assert.equal(s.workflow.stage, 'execute');
+  submit('July finalized.\nREADY');
+  assert.equal(s.workflow.stage, 'audit');
+  submit('The calendar is still provisional.\nVERIFIED');
+  assert.equal(s.workflow.stage, 'execute');
+  assert.notEqual(s.phase, 'complete');
+  submit('July is final.\nREADY');
+  submit('Verified July. Optional enhancement deferred to a later release.\nVERIFIED');
+  assert.equal(s.phase, 'complete');
+});
 test('completion handoff keeps implementation, verified files and review separate, even after reload or drift', (t) => {
   const { s, cwd, step, write, read } = fixture(t, 'Create calendar.txt.');
   const asset = 'july #1.svg';

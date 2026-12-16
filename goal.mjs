@@ -23,6 +23,7 @@ import { sourcesFor } from './workflow.mjs';
 import { reviewGuide, reviewCycle } from './review.mjs';
 import { workGuide } from './memory.mjs';
 import { implementationChallenge, reviewCoverage } from './quality.mjs';
+import { outstanding } from './completion.mjs';
 
 export function startGoal(s, cwd, explicit = []) {
   const sources = sourcesFor(s.goal, cwd, explicit);
@@ -179,7 +180,7 @@ export function settleGoal(s, turn, cwd) {
   const lines = text.split(/\r?\n/),
     end = lines.at(-1).trim();
   const blocked = end.match(/^BLOCKED:\s*(.+)$/i);
-  const signal = /^(?:READY|VERIFIED|FIX)$/i.test(end) ? end.toUpperCase() : '';
+  let signal = /^(?:READY|VERIFIED|FIX)$/i.test(end) ? end.toUpperCase() : '';
   const body = (signal || blocked ? lines.slice(0, -1).join('\n') : text).trim();
   // Keep final handoffs intact; only the short tail goes back into working memory.
   const note = body.slice(-1200);
@@ -189,6 +190,11 @@ export function settleGoal(s, turn, cwd) {
         ? body.slice(0, 4000) + '\n[… shortened …]\n' + body.slice(-1900)
         : body
       : note;
+  const deferred =
+    !blocked &&
+    outstanding(body) &&
+    !/\b(?:review only|audit only|report only|identify gaps|list TODOs|placeholders allowed)\b/i.test(s.goal);
+  if (audit && signal === 'VERIFIED' && deferred) signal = 'FIX';
   const seen = turn.seen.filter((r) => current(r, cwd));
   const bank = visualBank(s, turn, cwd);
   if (bank) {
@@ -228,6 +234,14 @@ export function settleGoal(s, turn, cwd) {
     s.next = blocked[1].slice(0, 800);
     return halt(s, 'paused', s.next);
   }
+  if (!audit && signal === 'READY' && deferred)
+    return continueWork(
+      s,
+      turn,
+      'Finish the outstanding in-scope work reported in the summary and verify it. Distinguish explicit exclusions or genuine blockers from required work.',
+      seen,
+      cwd,
+    );
   if (audit && signal === 'FIX' && summary) {
     delete g.inspected;
     const cycle = reviewCycle(s, turn, cwd);

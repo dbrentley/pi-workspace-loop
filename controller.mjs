@@ -103,7 +103,7 @@ import {
 } from './research.mjs';
 import { calcName, calcTool } from './calculation.mjs';
 import { investigationHint } from './investigation.mjs';
-const controllerVersion = '4.3.2';
+const controllerVersion = '4.4.0';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -587,7 +587,8 @@ export function registerLoop(pi, openStore = store) {
       turn.batchSize = 0;
       delete turn.researchBatch;
       delete turn.researchCalls;
-      delete turn.calcCall;
+      delete turn.calcCalls;
+      delete turn.calcBatch;
       delete turn.related;
       turn.batchCalls = 0;
       turn.batchMayMutate = false;
@@ -618,14 +619,13 @@ export function registerLoop(pi, openStore = store) {
         !turn.calc ||
         turn.inspectFirst ||
         turn.investigating ||
-        turn.batchSize !== 1 ||
-        turn.batchCalls ||
+        (!turn.calcBatch && (turn.batchSize !== 1 || turn.batchCalls)) ||
         !e.toolCallId ||
         e.parentToolCallId ||
-        turn.calcCall
+        turn.calcCalls?.has(e.toolCallId)
       )
         return { block: true, reason: 'Use loop_calc alone during active design.' };
-      turn.calcCall = e.toolCallId;
+      (turn.calcCalls ??= new Set()).add(e.toolCallId);
       turn.batchCalls++;
       return;
     }
@@ -1317,6 +1317,8 @@ export function registerLoop(pi, openStore = store) {
     delete turn.schemaRepair;
     const calls = e.message.content?.filter((x) => x.type === 'toolCall') || [];
     turn.batchSize = calls.length;
+    turn.calcBatch =
+      !!turn.calc && calls.length > 1 && calls.length <= 3 && calls.every((c) => c.name === calcName);
     turn.researchBatch =
       !!s.design?.research &&
       calls.length > 1 &&

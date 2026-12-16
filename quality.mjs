@@ -28,13 +28,19 @@ export function qualityGuide(s, turn, cwd) {
       ? 'Try to disprove success on the highest-impact requirement. Trace a concrete counterexample through the actual result, including a boundary or failure case. Report only consequential defects with evidence and impact; preferences are not blockers. No invented requirements.'
       : 'Resolve the unknown most likely to change the solution first. For consequential choices compare materially different approaches against constraints and failure cost. Prefer the simplest adequate one. No ritual alternatives or extra report.',
   ];
+  guide.push(
+    'Finish all required work you can safely complete now. Do not promote placeholders or defer hard parts. Cross-check constraints, examples and every acceptance test together. Could a correct solution fail or an incorrect one pass? Fix the cause, not the test threshold. Respect explicit exclusions; distinguish genuine external blockers from optional polish.',
+  );
   if (design) {
     guide.push(
       'Walk through first use, repeated use and recovery. Would a faithful implementation actually serve the user? Challenge consequential defaults with realistic numbers, extremes and an observable acceptance check. Preserve specified behavior; separate assumptions from constraints.',
     );
+    guide.push(
+      'Settle all required design values and cases, including every table row. Trace dependencies and shared vs independent events, fractional state carried across operations, and sampling error. Prefer deterministic oracles to flaky tolerances. Avoid stale draft labels. No shell, code mode or directory listing. After an edit read the entire file before the next edit.',
+    );
     if (turn.calc)
       guide.push(
-        'For numerical tradeoffs use loop_calc alone, e.g. {"expressions":["1000 20 0.6 * /"]} (postfix). Check units, sensitivity and assumptions, not just arithmetic.',
+        'Use loop_calc with up to 16 expressions together: {"expressions":["1000 20 0.6 * /","sample 80 20 200000 0 3.8"]}. Postfix or sample population draws independentTrials reward0 ... rewardN for N marked items. Check units and assumptions.',
       );
   } else if (!audit) {
     guide.push(

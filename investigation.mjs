@@ -58,6 +58,9 @@ export function inspectPage(r, page, text) {
     .sort((a, b) => b[1] - a[1])
     .slice(0, 16)
     .map(([w]) => w);
+  const hostTerm = new URL(page.url).hostname.split('.').at(-2);
+  if (page.matches.length && /^[a-z]{4,20}$/.test(hostTerm) && !sensitive.test(hostTerm))
+    best.unshift(hostTerm);
   r.terms = [...new Set([...best, ...(r.terms || [])])].slice(0, 40);
   // Only explicit same-origin documentation links. No form actions, arbitrary
   // next hops, parameters, fragments, redirects supplied by the model or scripts.
@@ -73,7 +76,12 @@ export function inspectPage(r, page, text) {
     if (
       u.origin !== base.origin ||
       u.href === base.href ||
-      !/^\/(?:docs?|guides?|manuals?|reference|help|products?|games?|tutorials?)\//i.test(u.pathname)
+      !/^\/(?:docs?|guides?|manuals?|reference|help|products?|games?|tutorials?|free|demos?|rules)\//i.test(
+        u.pathname,
+      ) ||
+      /\b(?:purchase|pay|order|checkout|transfer|start|join|remove|reset|subscribe|download)\b/i.test(
+        u.pathname,
+      )
     )
       continue;
     if (!words(m[1] + ' ' + u.pathname).some((w) => anchors.includes(w))) continue;

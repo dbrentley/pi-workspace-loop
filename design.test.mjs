@@ -8,6 +8,19 @@ import {newDesign,designGate,designPrompt,finishDesign,referencedSources} from '
 import {webMode} from './web.mjs';
 import {continueRun} from './commands.mjs';
 
+test('a reasoned READY cannot defer required rows; correcting them requires fresh independent review',t=>{
+ const {s,save,read,settle}=setup(t);const partial=doc.replace('One map.','Required rows 7–10 remain provisional.');save(partial);
+ settle('DRAFT: initial\nQUOTE: Watch the bot.',[read(partial)]);
+ settle('READY: Remaining rows bounded by acceptance tests.\nQUOTE: Watch the bot.',[read(partial)]);
+ assert.equal(s.design.stage,'revise');assert.match(s.design.gap,/Finish outstanding/);assert.notEqual(s.phase,'complete');
+ save();settle('REVISED: settled all defaults.\nQUOTE: One map.',[read()]);assert.equal(s.design.stage,'review');
+ settle('READY: checked all rows.\nQUOTE: Watch the bot.',[read()]);assert.equal(s.phase,'complete');
+});
+test('invalid multi-edits are corrected before any intent or file operation',t=>{
+ const {save,gate,read,s}=setup(t);save();const valid={oldText:'One map.',newText:'Two maps.'};
+ assert.match(gate('edit',{path:s.design.file,edits:[valid,{oldText:'Nonexistent.',newText:'Ignored.'}]},[read()]),/edits\[1\]/);
+ assert.ok(!gate('edit',{path:s.design.file,edits:[valid]},[read()]));
+});
 test('research resume: search logs and access failures neither support claims nor require review fetches',t=>{
  const {dir,s,save,read}=setup(t);const source='https://example.org/rules',failed='https://example.org/products/games';
  const body=doc+`## Sources\n- ${source} — the rules explain scoring.\n- https://www.bing.com/search?q=rules and https://www.bing.com/search?q=manual — public search listings used only to reach the URLs above. Not evidence about the product.\n- ${failed} — inspected, but the fetch returned an empty JavaScript shell. Recorded as the concrete access failure rather than as a source of facts.`;
