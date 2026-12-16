@@ -16,6 +16,7 @@ import {
   checkResult,
   opaqueResult,
   reconcileRead,
+  rejectedDesignEdit,
   unresolved,
 } from './verification.mjs';
 import { browser, webMode, recordPage } from './web.mjs';
@@ -102,7 +103,7 @@ import {
 } from './research.mjs';
 import { calcName, calcTool } from './calculation.mjs';
 import { investigationHint } from './investigation.mjs';
-const controllerVersion = '4.3.1';
+const controllerVersion = '4.3.2';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -872,7 +873,7 @@ export function registerLoop(pi, openStore = store) {
   });
   function reconcile(e, p) {
     if (
-      !turn.inspectFirst ||
+      (!turn.inspectFirst && !(e.toolName === 'read' && rejectedDesignEdit(s, ctx.cwd))) ||
       turn.batchMayMutate ||
       !reconcileRead(s, e, ctx.cwd, { keepCurrent: s.keepOnResume })
     )
@@ -882,6 +883,14 @@ export function registerLoop(pi, openStore = store) {
     if (!persist()) return false;
     if (s.pendingEffects.review) {
       const file = s.pendingEffects.review;
+      if (s.pendingEffects.reviewCause === 'changed-since-rejection') {
+        end(
+          'paused',
+          `Could not confirm the original ${file} after a rejected edit. Check for intervening changes or an incomplete read before resuming. No edit was credited.`,
+          true,
+        );
+        return false;
+      }
       const why =
         s.pendingEffects.reviewCause === 'truncated'
           ? ' was too large for one read.'

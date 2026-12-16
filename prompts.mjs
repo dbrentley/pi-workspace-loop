@@ -1,5 +1,5 @@
 import { status, clean } from './core.mjs';
-import { opaqueLabel } from './verification.mjs';
+import { opaqueLabel, rejectedDesignEdit } from './verification.mjs';
 import { designPrompt } from './design.mjs';
 import { goalPrompt } from './goal.mjs';
 import { qualityGuide } from './quality.mjs';
@@ -57,6 +57,9 @@ export function iterationPrompt(s, turn, cwd) {
       '\nRecovered files kept as-is: ' +
       s.keptFiles.join(', ') +
       '. Do not replay interrupted edits or overwrite these files. Inspect current contents before targeted changes.';
+  if (rejectedDesignEdit(s, cwd))
+    prompt +=
+      '\nA prior exact-text edit was rejected. First read the whole current draft. If the controller confirms it unchanged, correct the unresolved issue using a smaller targeted edit copied from that read, then read back the entire saved file. Do not replay the rejected patch, replace the draft, or treat the failure as progress.';
   if (s.pendingEffects?.paths?.length)
     prompt +=
       '\nFirst use read on EACH remaining recovery path, with no offset or limit. Recovery preserves work, not acceptance. Remaining: ' +

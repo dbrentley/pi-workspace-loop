@@ -1,4 +1,6 @@
-# Workspace Loop 4.3.1 — design contract
+# Workspace Loop 4.3.2 — design contract
+
+Design recovery distinguishes a returned exact-match rejection from an uncertain write. For a claimed regular draft with one identified unresolved edit, a complete current read and matching preimage SHA-256 retire the failed intent without revision credit. Retain the replay guard and targeted-edit-only restriction. Ambiguous operations, intervening changes and incomplete reads are not cleared by this rule.
 
 `quality.mjs` selects proportional investigation and adversarial review guidance; it grants no permissions. A direct code build with only static observations gets a focused test opportunity once per unchanged build. This does not waive mandatory checks. The independent reviewer must inspect changed code, with targeted current reads accepted alongside the usual proof gates. `loop_calc` is design-only: up to 16 finite postfix calculations of 512 characters each with fixed operations, no scripting or evidence credit.
 

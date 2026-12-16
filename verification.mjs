@@ -246,6 +246,47 @@ export function journal(s, name, input, cwd, previous = [], callId, guard = {}) 
   });
   if (!guard.isolated) invalidate(s, p);
 }
+// An exact-match rejection is not a partially completed design change. Bind
+// the returned failure to one journaled edit of the run's own draft. This
+// identifies a recovery candidate, never evidence that the edit succeeded.
+export function rejectedDesignEdit(s, cwd) {
+  const j = s.pendingEffects,
+    d = s.design;
+  if (!d?.claimed || !j || j.opaque || j.lostUncertain || j.paths?.length !== 1) return;
+  const file = localPath(d.file, cwd);
+  if (!file || j.paths[0] !== file || (j.review && j.review !== file) || !j.signatures?.['path:' + file])
+    return;
+  const op = j.files?.at(-1);
+  if (
+    op?.tool === 'edit' &&
+    op.id &&
+    op.result === 'error' &&
+    op.mismatch === true &&
+    op.path === file &&
+    /^[a-f0-9]{64}$/.test(op.before) &&
+    j.files.slice(0, -1).every((x) => x.result === 'returned' && x.path === file)
+  )
+    return op;
+}
+function unchangedDraft(op, e, body, cwd) {
+  if (e.isError || e.details?.truncation?.truncated || !body || e.content.some((x) => x.type !== 'text'))
+    return false;
+  try {
+    const info = lstatSync(path.resolve(cwd, op.path));
+    return (
+      info.isFile() &&
+      info.nlink === 1 &&
+      beforeImage(op.path, cwd) === op.before &&
+      covers(
+        [{ name: 'read', subject: op.path, body, fullRead: true, versions: { [op.path]: op.before } }],
+        op.path,
+        cwd,
+      )
+    );
+  } catch {
+    return false;
+  }
+}
 export function reconcileRead(s, e, cwd, { keepCurrent = false } = {}) {
   const j = s.pendingEffects;
   if (!j || e.toolName !== 'read' || (e.input?.offset ?? 1) !== 1 || e.input?.limit != null) return false;
@@ -275,6 +316,25 @@ export function reconcileRead(s, e, cwd, { keepCurrent = false } = {}) {
       .filter((x) => x.type === 'text')
       .map((x) => x.text)
       .join('\n');
+  const rejected = rejectedDesignEdit(s, cwd);
+  if (rejected && unchangedDraft(rejected, e, body, cwd)) {
+    remember(s, j, key);
+    s.keptFiles = [...new Set([...(s.keptFiles || []), key])];
+    j.paths = [];
+    // The ledger retains the failure; do not let it poison a new corrected
+    // edit in the same dispatch or credit the old proposal as a revision.
+    j.files = [];
+    delete j.review;
+    delete j.reviewCause;
+    delete j.expected?.['path:' + key];
+    record(s, 'design-edit-rejected', { id: rejected.id, preimage: rejected.before });
+    return true;
+  }
+  if (rejected) {
+    j.review = key;
+    j.reviewCause = e.details?.truncation?.truncated ? 'truncated' : 'changed-since-rejection';
+    return true;
+  }
   if (
     keepCurrent &&
     j.signatures?.['path:' + key] &&
