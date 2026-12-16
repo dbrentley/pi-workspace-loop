@@ -137,6 +137,7 @@ class Model(http.server.BaseHTTPRequestHandler):
             elif case=='direct_fix':
                 steps={1:[source,('write',{'path':'calendar.txt','content':'May'}),read,ready],2:[source,read,'Wrong month; must be July.\nFIX'],3:[read,*work],4:review}.get(i,[])
             elif case=='direct_empty': steps=['No checks.\nREADY']
+            elif case=='direct_churn': steps=[('read',{'path':'RULES.md','limit':100+i}),'Reconsidering the same input.']
             elif case=='direct_partial':steps={1:[source,'Inspected the rule. Next write the calendar.'],2:[write,read,ready],3:review}.get(i,[])
             else:steps=work if stage=='execute' else review
             step=steps[count] if count<len(steps) else 'BLOCKED: Unexpected dispatch'
@@ -447,6 +448,8 @@ def run(case):
                     assert s.get('goalLoop') and not any(k in ('planned','verified') for k,_ in log)
                     if case=='direct_large':
                         assert s['phase']=='paused' and s['i']==1 and calendar.stat().st_size==105004 and server.compact and server.protected, (msg,server.trace)
+                    elif case=='direct_churn':
+                        assert s['phase']=='paused' and s['i']==3 and 'without progress' in s['reason'] and not calendar.exists() and 'finalResult' not in s,(msg,server.trace)
                     elif case=='direct_empty':
                         assert s['phase']=='paused' and not calendar.exists() and 'finalResult' not in s and s['i']==3, (msg,server.trace)
                     else:
@@ -585,7 +588,7 @@ def run(case):
                 server.shutdown()
 
 
-DIRECT=('direct_code','direct_large','direct_tabs','direct','direct_partial','direct_fix','direct_empty')
+DIRECT=('direct_churn','direct_code','direct_large','direct_tabs','direct','direct_partial','direct_fix','direct_empty')
 if __name__ == '__main__':
     for name in [*DIRECT,*NATIVE, 'steer', 'absent', 'partial', 'mandatory', 'transport', 'redirect', 'detour']:
         run(name)

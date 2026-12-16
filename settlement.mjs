@@ -1,4 +1,5 @@
 import { settleGoal } from './goal.mjs';
+import { continueYield, observeWork } from './continuity.mjs';
 import { finish, halt } from './core.mjs';
 import { record } from './ledger.mjs';
 import { finishWorkflow, redirectDetour, deferExhausted } from './workflow.mjs';
@@ -80,6 +81,17 @@ export function settleTurn(s, turn, ctx) {
   const before = s.actions,
     active = s.workflow?.tasks.find((t) => t.id === s.workflow.active && t.state === 'doing');
   const r = reportFor(s, turn);
+  // Keep the legacy report-only route when a usable receipt exists. A
+  // productive yield clears earlier detours, not evidence or the report.
+  if (r && active) observeWork(s, turn, cwd);
+  const yielding = !r && continueYield(s, turn, cwd);
+  if (yielding === 'progress' && active) delete active.investigations;
+  if (yielding === 'progress' && !s.design && !active) {
+    s.next = turn.watch?.paths
+      ? focusText(turn)
+      : 'Continue from measured progress; finish the remaining checks.';
+    return;
+  }
   // Pi can still deliver a final submission after rejecting one batch member.
   // Validate it normally; a method limit only schedules a missing submission.
   if (active && turn.cutout && !r) {
@@ -103,6 +115,8 @@ export function settleTurn(s, turn, ctx) {
   }
   const env = {
     last,
+    yielding,
+    reviewStamp: turn.reviewStamp,
     cwd,
     missing: turn.missing,
     webOnly: webMode(s),
@@ -110,7 +124,7 @@ export function settleTurn(s, turn, ctx) {
     repairOnly: !!s.reportRepair && !!r && r.taskResult === 'working',
   };
   if (s.workflow) finishWorkflow(s, r, seen, env);
-  else if (s.design) finishDesign(s, last, seen, cwd);
+  else if (s.design) finishDesign(s, last, seen, cwd, yielding, turn.reviewStamp);
   else finish(s, r, seen, env);
   if (webMode(s) && !r && !['intake', 'plan'].includes(s.workflow?.stage))
     s.next =

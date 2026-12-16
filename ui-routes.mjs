@@ -134,7 +134,7 @@ export function observeUI(s, t, turn, r, call, grant) {
     const stamp = hash(grant.version + ' ' + r.uiStep.view);
     if (views.length < 64 && !views.includes(stamp)) {
       views.push(stamp);
-      turn.newView = true;
+      (turn.viewChanges ??= new Set()).add(stamp);
       turn.watch.batch.advanced = true;
     }
   }

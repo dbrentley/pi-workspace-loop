@@ -1,6 +1,7 @@
 // Policy decides whether a call may run. This reducer only schedules another
 // opportunity to work; it cannot change permissions or verify anything.
 import { hash, record } from './ledger.mjs';
+import { workScope } from './continuity.mjs';
 import { current, invocationId } from './evidence.mjs';
 
 // Determine ownership before considering model output or retry signals. A stale
@@ -111,7 +112,18 @@ export function saveHandoff(s, turn) {
 // recovery or final-audit boundary. A confirmed read-only, isolated test can
 // accompany the same native task through its remaining file checks.
 export function handoffReceipts(s, turn) {
-  if (s.phase !== 'active' || s.needsInspection || s.design || turn.version !== (s.goalVersion || 0)) return;
+  if (s.phase !== 'active' || s.needsInspection || turn.version !== (s.goalVersion || 0)) return;
+  if (s.design) {
+    if (turn.designStage !== 'review' || s.design.stage !== 'review' || turn.inspectFirst || turn.failure)
+      return;
+    const receipts = turn.seen.filter(
+      (r) => r.kind === 'read' && r.subject && r.versions?.[r.subject] && !r.image,
+    );
+    return {
+      designScope: workScope(s),
+      receipts: [...new Map(receipts.map((r) => [r.digest, r])).values()].slice(-24),
+    };
+  }
   const task = s.workflow?.tasks.find((t) => t.id === turn.task);
   const continuation =
     (s.goalLoop || (turn.native && task?.remaining)) &&
@@ -140,6 +152,12 @@ export function reusable(r, cwd) {
   );
 }
 export function retained(s, cache, cwd) {
+  if (s.design || cache?.designScope) {
+    if (s.needsInspection || s.design?.stage !== 'review' || cache?.designScope !== workScope(s)) return [];
+    // A review is a single snapshot: never combine independent reads of
+    // different generations of its input and output, even for a partial read.
+    return cache.receipts.every((r) => reusable(r, cwd)) ? [...cache.receipts] : [];
+  }
   if (
     !cache ||
     cache.task !== s.workflow?.active ||

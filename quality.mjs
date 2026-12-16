@@ -36,11 +36,11 @@ export function qualityGuide(s, turn, cwd) {
       'Walk through first use, repeated use and recovery. Would a faithful implementation actually serve the user? Challenge consequential defaults with realistic numbers, extremes and an observable acceptance check. Preserve specified behavior; separate assumptions from constraints.',
     );
     guide.push(
-      'Settle all required design values and cases, including every table row. Trace dependencies and shared vs independent events, fractional state carried across operations, and sampling error. Prefer deterministic oracles to flaky tolerances. Avoid stale draft labels. No shell, code mode or directory listing. After an edit read the entire file before the next edit.',
+      'Resolve in-scope decisions now. Independently derive consequential quantities from inputs, including units, precision, dependencies and uncertainty. Test boundary cases and compare examples, tables and acceptance thresholds with the derivation. Prefer deterministic checks when possible. No shell, wrappers or directory listing.',
     );
     if (turn.calc)
       guide.push(
-        'Use loop_calc with up to 16 expressions together: {"expressions":["1000 20 0.6 * /","sample 80 20 200000 0 3.8"]}. Postfix or sample population draws independentTrials reward0 ... rewardN for N marked items. Check units and assumptions.',
+        'Use loop_calc for quantitative checks when useful. Batch related expressions; e.g. {"expressions":["120 60 * 24 *"]} (postfix).',
       );
   } else if (!audit) {
     guide.push(
@@ -118,8 +118,14 @@ export function reviewCoverage(s, seen, cwd) {
   const prior = s.goalLoop.inspected || [];
   const checked = [];
   const missing = files.filter((p) => {
-    const coverage = readCoverage(seen, p, cwd);
-    if (coverage.complete || coverage.count > 0) {
+    const change = s.goalLoop.changes?.find(
+      (row) => row.file === p && row.editLine && row.after === version(p, cwd),
+    );
+    let inspected = false;
+    const coverage = readCoverage(seen, p, cwd, (a, b) => {
+      if (!change || (a <= change.editLine && b >= change.editLine)) inspected = true;
+    });
+    if (coverage.complete || inspected) {
       const stamp = seen.find(
         (r) => r.name === 'read' && r.subject === p && r.versions?.[p] === version(p, cwd),
       )?.versions[p];

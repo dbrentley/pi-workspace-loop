@@ -168,6 +168,7 @@ export function observeResult(s, turn, e, cwd, originalCommand, browser) {
     const before = s.pendingEffects?.files?.findLast((op) => op.path === file)?.before;
     const after = version(file, cwd);
     if (before && before !== 'unknown' && after && before !== after) {
+      (turn.changedVersions ??= new Set()).add(hash(file + '\0' + after));
       advance(turn, 'changes', `file:${file}:${after}`);
       if (w.batch.advanced)
         for (const key of w.milestones) if (!key.startsWith('file:')) w.milestones.delete(key);

@@ -2,7 +2,8 @@
 // internal subject adapts existing tool policy and evidence checks; it is
 // never planned, assigned, scheduled, or reported by the model.
 import { clean, halt } from './core.mjs';
-import { hash, record } from './ledger.mjs';
+import { record } from './ledger.mjs';
+import { observeWork } from './continuity.mjs';
 import {
   covers,
   current,
@@ -69,6 +70,8 @@ export function prepareGoal(s, cwd) {
     t.state = 'doing';
     t.proof = [];
     delete t.verifiedCriteria;
+    delete s.continuity;
+    delete s.goalLoop.inspected;
     s.next = 'Evidence changed. Recheck the affected results before review.';
   }
 }
@@ -149,20 +152,11 @@ export function goalPrompt(s, turn, cwd) {
 }
 function continueWork(s, turn, next, observations, cwd) {
   const g = s.goalLoop;
-  // Detect recurring identical observations, not a fixed allowance of turns.
-  const key = hash(
-    JSON.stringify([
-      s.workflow.stage,
-      [...new Set(observations.map((r) => r.digest))].sort(),
-      turn.cutout || '',
-      s.workflow.tasks[0].touched.slice(-8).map((p) => [p, version(p, cwd)]),
-    ]),
-  );
-  // Progress may have occurred before a later action invalidated its proof.
-  // Only a new measured transition can forgive repetition, never a click.
-  if (turn.newView && !turn.audit) delete g.last;
-  g.repeats = key === g.last ? g.repeats + 1 : 0;
-  g.last = key;
+  const kinds = observeWork(s, { ...turn, seen: observations }, cwd);
+  const scope = s.continuity.scope;
+  g.repeats = g.last === scope && !kinds.length ? (g.repeats || 0) + 1 : 0;
+  g.last = scope;
+  if (turn.cutout && kinds.length) record(s, 'work-yield', { stage: s.workflow.stage, kinds });
   s.next = (g.repeats ? 'Change approach. Do not repeat the same inspection. ' : '') + next;
   if (g.repeats >= 2) halt(s, 'paused', 'Repeated the same observations without progress. ' + next);
 }
@@ -261,6 +255,7 @@ export function settleGoal(s, turn, cwd) {
       const lead = t.summary.split(/\n\s*\n/)[0];
       g.initialWork = lead.length > 800 ? lead.slice(0, 790).replace(/\s+\S*$/, '') + '…' : lead;
     }
+    delete s.continuity;
     f.stage = 'execute';
     f.active = t.id;
     t.state = 'doing';
@@ -278,7 +273,7 @@ export function settleGoal(s, turn, cwd) {
       s,
       turn,
       turn.cutout
-        ? 'Use a different approach to the outstanding work.'
+        ? 'Continue from established results. Address the remaining requirement, not the previous tool limit.'
         : audit
           ? 'Finish the independent review with VERIFIED or FIX.'
           : 'Continue from the last finding. End with READY once verified.',

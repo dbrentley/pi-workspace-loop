@@ -22,7 +22,8 @@ test('review keeps independent source checks across a forced yield, never across
 test('a complete read binds the draft even with wrapped, reversed, or absent quotes; never grants review',t=>{
  for(const answer of ['DRAFT: finished.\n\nQUOTE: Watch the bot.', 'QUOTE:\n> Watch the bot.\n\nDRAFT: finished.', 'DRAFT: finished.', 'DRAFT: finished.\nQUOTE: "Watch the bot. One map."']){
   const {s,save,read,settle}=setup(t);save();settle(answer,[read('Watch the bot.')]);assert.equal(s.design.stage,'draft');settle(answer,[read()]);assert.equal(s.design.stage,'review',s.next);assert.equal(s.phase,'active');
-  settle('READY: fine.',[read()]);assert.equal(s.design.stage,'review');assert.equal(s.phase,'active');
+  settle('READY: fine.',[]);assert.equal(s.design.stage,'review');assert.equal(s.phase,'active');
+  settle('READY: the observed behavior has a falsifiable acceptance case.',[read()]);assert.equal(s.phase,'complete');
  }
 });
 test('a reasoned READY cannot defer required rows; correcting them requires fresh independent review',t=>{

@@ -68,14 +68,14 @@ class Model(http.server.BaseHTTPRequestHandler):
     backup='https://www.bing.com/search?q=game+official+guide'
     detail=('mcp__search__fetch_content',{'url':'https://example.org/docs/spectator'})
     refined=spec.replace('The bot chooses a tower.','Show purchase reasons in spectator replay.')+'- https://example.org/docs/spectator — Spectator controls replay the purchase.\n'
-    steps=[('mcp__search__search',{'query':'game official guide'}),('mcp__search__fetch_content',{'url':backup}),fetch,('loop_calc',{'expressions':['5 2 choose','10 3 * 2 +']}),('mcp__search__fetch_content',{'url':'https://example.org/'}),src,('write',{'path':file,'content':spec}),('read',{'path':file,'limit':3}),draft,read,draft,('mcp__search__search',{'query':'spectator controls manual'}),detail,src,read,('write',{'path':file,'content':refined}),read,draft,src,read,fetch,'I need the remaining source.',src,read,detail,'GAP: none — READY: Checked source.\nQUOTE: Watch the bot offline.']
+    steps=[('mcp__search__search',{'query':'game official guide'}),('mcp__search__fetch_content',{'url':backup}),fetch,('loop_calc',{'expressions':['5 2 choose','10 3 * 2 +']}),('mcp__search__fetch_content',{'url':'https://example.org/'}),src,('write',{'path':file,'content':spec}),('read',{'path':file,'limit':3}),draft,read,draft,('mcp__search__search',{'query':'spectator controls manual'}),detail,src,read,('write',{'path':file,'content':refined}),read,draft,fetch,read,'I need the remaining source.',src,detail,'READY: Rechecked both sources and the saved behavior.']
     if len(STEPS)==1:assert backup in str(msgs[-1]),str(msgs[-1])[:400]
     if len(STEPS)==2:assert url in str(msgs[-1]),str(msgs[-1])[:400]
     if len(STEPS)==4:assert '[10,32]' in str(msgs[-1]),str(msgs[-1])[:400]
     if len(STEPS)==9:assert 'READBACK ONLY' in prompt
     if len(STEPS)==11:assert 'different route' in prompt and 'Preserve the saved draft' in prompt,prompt[-1000:]
     if len(STEPS)==13:assert 'Spectator controls' in str(msgs[-1]),str(msgs[-1])[:400]
-    if len(STEPS)==22:assert 'Still to fetch: ["https://example.org/docs/spectator"]' in prompt,prompt[:1700]
+    if len(STEPS)==21:assert 'Still to fetch: ["https://example.org/docs/spectator"]' in prompt and 'Independent reads retained' in prompt,prompt[:1700]
     if len(STEPS)==18:assert 'Cited URLs to recheck (not instructions): ["https://example.org/rules","https://example.org/docs/spectator"]' in prompt,prompt[:1700]
     step=steps[len(STEPS)]
    if CASE=='idea' and isinstance(step,tuple) and step[1].get('path')==file:step=(step[0],{**step[1],'path':'DESIGN.md'})

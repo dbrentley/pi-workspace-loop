@@ -134,6 +134,7 @@ export function continueRun(state, text, cwd, history) {
   }
   const reason = s.reason;
   resume(s);
+  delete s.continuity;
   restoreIntent(s);
   const active = s.workflow?.tasks.find((t) => t.state === 'doing' && t.id === s.workflow.active);
   if (active && !unresolved(s)) resetAttempt(s, active, reason);
@@ -158,6 +159,8 @@ export function continueRun(state, text, cwd, history) {
   if (text) s = revise(s, text, cwd, true);
   else if (s.goalLoop) {
     delete s.goalLoop.last;
+    delete s.goalLoop.inspected;
+    delete s.goalLoop.repeats;
     delete s.goalLoop.reviewCycle;
     s.next = 'Inspect current state and continue the remaining work.';
   } else resumeWorkflow(s, '', cwd);
@@ -177,38 +180,18 @@ export function continueRun(state, text, cwd, history) {
   s.needsInspection = unresolved(s) || s.inFlight !== false || !!s.needsInspection;
   if (!s.needsInspection)
     s.next = s.next.replace(/^Inspect the effects of the last step BEFORE retrying\. /, '');
-  if (
-    !text &&
-    !s.needsInspection &&
-    s.design?.stage === 'review' &&
-    s.design.research?.reviewUrls?.length &&
-    /^Design verification stalled: Fetch this cited page/.test(reason)
-  )
-    s.next =
-      'Restart this independent review. Read both the output and named inputs. Recheck every cited page using {url} only, before calculations. Checks carry across review turns on unchanged documents.';
+  // Choose the recovery action from the checkpoint, not the wording of the
+  // last error. An ambiguous operation always takes priority over reporting.
+  const d = s.design;
   if (s.needsInspection) s.reportRepair = false;
-  else if (s.design?.research && !s.design.research.pages.length) s.next = researchHint(s);
-  else if (
-    !text &&
-    s.design?.research &&
-    s.design.claimed &&
-    s.design.stage === 'draft' &&
-    /^Design verification stalled: (?:Use the stage marker|Remove the search listing URL|Uninspected URL in ## Sources)/.test(
-      reason,
-    )
-  ) {
-    s.design.readbackOnly = true;
-    s.next = `Read the saved ${s.design.file} and report DRAFT with a matching QUOTE. No new discovery needed.`;
+  else if (d?.research && !d.research.pages.length) s.next = researchHint(s);
+  else if (!text && d?.stage === 'review' && d.research?.reviewUrls?.length)
+    s.next =
+      'Restart independent review. Inspect the documents and recheck the cited pages with {url}. Current checks carry across turns in this review.';
+  else if (!text && d?.stage === 'draft' && d.claimed && (d.readbackOnly || d.research)) {
+    d.readbackOnly = true;
+    s.next = `Read the saved ${d.file} and report DRAFT: a short description. Do not regenerate the draft.`;
   }
-  if (
-    !text &&
-    !s.needsInspection &&
-    s.design?.stage === 'draft' &&
-    s.design.claimed &&
-    s.design.readbackOnly &&
-    /^Design verification stalled: Read the saved/.test(reason)
-  )
-    s.next = `Read all of ${s.design.file} and finish with DRAFT: a short description. Readback is matched automatically. No new discovery needed.`;
   record(s, 'resumed', { revision: s.goalVersion || 0 });
   return s;
 }

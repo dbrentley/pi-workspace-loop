@@ -61,6 +61,7 @@ import {
   codeObservation,
 } from './recovery.mjs';
 import { restoreLeads } from './public-leads.mjs';
+import { reviewStamp } from './design.mjs';
 import { begin, checkpointView, continueRun, revise } from './commands.mjs';
 import { iterationPrompt } from './prompts.mjs';
 import { policy } from './policy.mjs';
@@ -104,7 +105,7 @@ import {
 } from './research.mjs';
 import { calcName, calcTool } from './calculation.mjs';
 import { investigationHint } from './investigation.mjs';
-const controllerVersion = '4.4.2';
+const controllerVersion = '4.5.0';
 
 export function registerLoop(pi, openStore = store) {
   let db,
@@ -314,6 +315,8 @@ export function registerLoop(pi, openStore = store) {
       }
       if (s.phase !== 'active') return finishDispatch();
       turn = {
+        designStage: s.design?.stage,
+        reviewStamp: !inspectFirst ? reviewStamp(s, ctx.cwd) : undefined,
         task: s.workflow?.active,
         offline: offlineTask(s),
         native: reporting(
@@ -329,7 +332,7 @@ export function registerLoop(pi, openStore = store) {
         inspectFirst,
         initialPaths: s.pendingEffects?.paths?.length || 0,
         investigating: !!(inspectFirst && s.pendingEffects?.opaque && !s.design && !webMode(s)),
-        seen: retained(s, cache, ctx.cwd),
+        seen: inspectFirst ? [] : retained(s, cache, ctx.cwd),
         missing: new Set(),
         wrappers: new Map(),
         batchCalls: 0,
@@ -339,6 +342,8 @@ export function registerLoop(pi, openStore = store) {
         last: '',
         failure: null,
       };
+      if (s.design?.reviewChecks && s.design.reviewChecks.stamp !== turn.reviewStamp)
+        delete s.design.reviewChecks;
       if (s.goalLoop && s.workflow.stage === 'audit' && !inspectFirst) {
         turn.audit = true;
         if (cache?.version === turn.version && cache.stage === 'audit') turn.reviewViews = cache.views;

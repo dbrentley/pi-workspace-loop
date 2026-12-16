@@ -643,7 +643,7 @@ export function finishWorkflow(s, r, seen, env) {
       const obligations = s.requirements;
       s.requirements = [];
       try {
-        finishDesign(s, env.last, seen, env.cwd);
+        finishDesign(s, env.last, seen, env.cwd, env.yielding, env.reviewStamp);
       } finally {
         s.requirements = obligations;
       }

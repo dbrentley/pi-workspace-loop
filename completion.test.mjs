@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { designFindings, outstanding } from './completion.mjs';
+import { designFindings, outstanding, quantitativeReview } from './completion.mjs';
 import { calculate, calcTool, sample } from './calculation.mjs';
 import { begin } from './commands.mjs';
 import { researchGate, collectResearch, searchName, fetchName } from './research.mjs';
@@ -17,28 +17,33 @@ Fractional credits. A whole-number deduction can never leave a decimal residue.
 | 10 | 4 → 1, 5 → 4, 6 → 25, 7 → 150, 8 → 1000, 9 → 5000, 10 → 25000 | provisional |
 ## Acceptance criteria
 For an exact 20-of-80 hypergeometric draw, return must be within **90–97%**. Monte Carlo with 200,000 rounds must agree to ±1 percentage point.`;
-test('audit flags both tails, shared dependence, fractional state and statistically unsound tests across sections', () => {
+test('review directs independent quantitative investigation without assuming the meaning of arbitrary tables', () => {
   const findings = designFindings(spec)
     .map((x) => x.message)
     .join('\n');
-  for (const expected of [
-    '66.31%',
-    '105.05%',
-    'Shared outcomes',
-    'fractional remainder',
-    '2.20pp',
-    '4.48pp',
-    'Finish outstanding',
-  ])
-    assert.ok(findings.includes(expected), findings);
-  assert.doesNotMatch(findings, /6: 96.38%/);
+  assert.match(findings, /Finish outstanding/);
+  const checks = quantitativeReview(spec);
+  assert.match(checks, /precision/);
+  assert.match(checks, /uncertainty/);
+  const [low, high] = calculate([
+    'sample 80 20 200000 0 0 0 0 4 30 200 2000',
+    'sample 80 20 200000 0 0 0 0 1 4 25 150 1000 5000 25000',
+  ]);
+  assert.equal((100 * low.mean).toFixed(2), '66.31');
+  assert.equal((100 * high.mean).toFixed(2), '105.05');
+  assert.equal((100 * high.standardError).toFixed(2), '4.48');
   const revised = spec
     .replace(/\| (7|10) \|.*\n/g, '')
     .replace('is 97%', 'depends on overlap and is different for copied cards')
     .replace('can never leave a decimal residue', 'preserves fractional residues')
     .replace(/Monte Carlo.*/, 'Enumerate all counts exactly.');
   assert.deepEqual(designFindings(revised), []);
-  assert.match(designFindings(revised.replace('96.38%', '95.00%'))[0].message, /Recalculate/);
+  assert.match(quantitativeReview(revised.replace('96.38%', '95.00%')), /Recompute/);
+  assert.match(
+    quantitativeReview('## Acceptance criteria\nService availability must reach 99.95%.'),
+    /Recompute/,
+  );
+  assert.equal(quantitativeReview('## Behavior\nSave a copy.'), '');
 });
 test('soft wraps do not hide test defects or turn closed history into a current deferral', () => {
   const body =
@@ -49,9 +54,9 @@ test('soft wraps do not hide test defects or turn closed history into a current 
   const issues = designFindings(body)
     .map((x) => x.message)
     .join(' ');
-  assert.match(issues, /standard error/);
-  const repeat='One draw per round resolves all cards. Identical picks win together.\nP(at least one card pays) ≈ 0.97.';
-  assert.match(designFindings(repeat)[0].message,/Shared outcomes/);
+  assert.match(quantitativeReview(body), /sample uncertainty/);
+  const repeat = 'Identical inputs share a common queue.\nAt least one succeeds 97% of the time.';
+  assert.match(quantitativeReview(repeat), /shared vs independent/);
   assert.doesNotMatch(issues, /Finish outstanding/);
   assert.match(
     designFindings('## Behavior\nRequired settings remain provisional.')[0].message,

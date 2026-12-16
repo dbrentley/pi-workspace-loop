@@ -58,34 +58,38 @@ export function covers(reads, subject, cwd) {
 }
 // The same comparison supplies both the acceptance decision and the next missing
 // range. A tool's requested limit and Pi's truncation notice aren't proof of lines.
-export function readCoverage(reads, subject, cwd) {
+export function readCoverage(reads, subject, cwd, onRange) {
   const matching = reads.filter((r) => r.name === 'read' && r.subject === subject && current(r, cwd));
   const none = { complete: false, offset: 1, count: 0 };
   if (!matching.length) return none;
   if (!version(subject, cwd))
     return matching.some((r) => r.fullRead && !r.versions?.[subject]) ? { complete: true } : none;
   if (matching.some((r) => r.fullRead && r.image && r.versions?.[subject])) return { complete: true };
-  return rangeCoverage(matching, path.resolve(cwd || '.', subject));
+  return rangeCoverage(matching, path.resolve(cwd || '.', subject), onRange);
 }
 // Shared by task outputs and exact source-key matches at intake and audit.
 // A later read of a different path cannot fill a gap in this document.
-export function rangeCoverage(matching, file) {
+export function rangeCoverage(matching, file, onRange) {
   if (!matching.length) return { complete: false, count: 0 };
   const size = fs.statSync(file).size;
   if (size > 8388608 && size > 4 + 2 * matching.reduce((n, r) => n + Buffer.byteLength(r.body) + 1, 0))
     return { complete: false };
-  const bytes = normalize(fs.readFileSync(file, 'utf8'));
+  return textCoverage(matching, normalize(fs.readFileSync(file, 'utf8')), onRange);
+}
+export function textCoverage(matching, bytes, onRange) {
   if (matching.some((r) => r.fullRead && normalize(r.body).replace(/\n$/, '') === bytes.replace(/\n$/, '')))
     return { complete: true };
   const lines = bytes.split('\n');
   if (lines.at(-1) === '') lines.pop();
   const covered = new Set();
   for (const r of matching) {
-    let i = (r.offset || 1) - 1;
+    const start = r.offset || 1;
+    let i = start - 1;
     for (const line of normalize(r.body).split('\n').slice(0, r.outputLines)) {
       if (lines[i] !== line) break;
       covered.add(i++);
     }
+    if (i >= start) onRange?.(start, i);
   }
   if (!lines.length) return { complete: false, count: 0 };
   if (covered.size === lines.length) return { complete: true, count: lines.length };

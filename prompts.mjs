@@ -22,6 +22,19 @@ export function iterationPrompt(s, turn, cwd) {
   let prompt;
   if (s.design) {
     prompt = designPrompt(s) + '\n' + playbook('design');
+    if (s.design.stage === 'review' && turn.seen?.length && !turn.inspectFirst) {
+      const subjects = [
+        ...new Set(turn.seen.filter((r) => r.kind === 'read' && r.subject).map((r) => r.subject)),
+      ];
+      const reads = subjects.map((p) => {
+        const c = readCoverage(turn.seen, p, cwd);
+        return c.complete ? [p, 'complete'] : [p, 'next line', c.offset || 1];
+      });
+      prompt +=
+        '\nIndependent reads retained in this review (file, coverage): ' +
+        JSON.stringify(reads).slice(0, 1200) +
+        '. Continue missing ranges. Reopen only the context you need for judgment.';
+    }
     if (s.workflow?.brief)
       prompt += '\nPlanning notes (not extra requirements): ' + JSON.stringify(s.workflow.brief);
     if (s.workflow)
